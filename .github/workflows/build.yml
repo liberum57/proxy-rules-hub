@@ -28,10 +28,12 @@ jobs:
       - name: Build all client configs
         run: python3 scripts/build.py
 
-      - name: Validate JSON & JS syntax
+      - name: Validate JSON, YAML & JS syntax
         run: |
           python3 -m json.tool dist/v2rayn/routing.json > /dev/null
+          python3 -m json.tool dist/sing-box/route.json > /dev/null
           node --check dist/clash-verge/Script.js
+          ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
 
       - name: Commit updated dist/ if changed
         run: |

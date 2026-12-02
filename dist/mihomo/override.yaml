@@ -1,0 +1,127 @@
+# Mihomo / OpenClash / Clash Meta for Android (CMFA) / Stash 纯 YAML 规则覆写模板
+# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml
+# 前置要求：你的主代理策略组名称需为 PROXY（如原订阅为其他名称，请将下方 PROXY 替换为对应组名）
+
+mode: rule
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: always
+keep-alive-idle: 60
+keep-alive-interval: 15
+geodata-mode: true
+geo-auto-update: true
+geo-update-interval: 24
+geox-url:
+  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, "8080-8880"]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  skip-domain:
+    - "Mijia Cloud"
+    - "+.push.apple.com"
+
+dns:
+  enable: true
+  ipv6: false
+  use-hosts: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter-mode: blacklist
+  fake-ip-filter:
+    - "geosite:private"
+    - "+.lan"
+    - "+.local"
+    - "+.arpa"
+    - "time.*.com"
+    - "time.*.gov"
+    - "time.*.edu.cn"
+    - "time.*.apple.com"
+    - "time-ios.apple.com"
+    - "ntp.*.com"
+    - "+.pool.ntp.org"
+    - "stun.*.*"
+    - "stun.*.*.*"
+    - "+.stun.*.*"
+    - "+.stun.*.*.*"
+    - "+.stun.*.*.*.*"
+    - "localhost.ptlogin2.qq.com"
+    - "localhost.sec.qq.com"
+    - "localhost.work.weixin.qq.com"
+    - "+.srv.nintendo.net"
+    - "+.stun.playstation.net"
+    - "xbox.*.microsoft.com"
+    - "xnotify.xboxlive.com"
+    - "+.mcdn.bilivideo.cn"
+    - "+.msftconnecttest.com"
+    - "+.msftncsi.com"
+    - "+.nexusedgeio.com"
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  respect-rules: true
+  proxy-server-nameserver:
+    - "https://223.5.5.5/dns-query#DIRECT"
+    - "https://doh.pub/dns-query#DIRECT"
+  direct-nameserver:
+    - "https://223.5.5.5/dns-query#DIRECT"
+    - "https://doh.pub/dns-query#DIRECT"
+  nameserver:
+    - "https://1.1.1.1/dns-query#PROXY"
+    - "https://8.8.8.8/dns-query#PROXY"
+  nameserver-policy:
+    "geosite:private,category-games@cn,microsoft@cn,apple@cn":
+      - "https://223.5.5.5/dns-query#DIRECT"
+      - "https://doh.pub/dns-query#DIRECT"
+    "+.msftconnecttest.com,+.msftncsi.com,+.nexusedgeio.com":
+      - "https://223.5.5.5/dns-query#DIRECT"
+      - "https://doh.pub/dns-query#DIRECT"
+    "geosite:category-ai-!cn,gfw,geolocation-!cn":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.ms":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "geosite:cn":
+      - "https://223.5.5.5/dns-query#DIRECT"
+      - "https://doh.pub/dns-query#DIRECT"
+
+rules:
+  # [1] 局域网与私有地址直连
+  - GEOSITE,private,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
+  # [2] 微软 / 苹果 / Steam 国内 CDN 直连
+  - GEOSITE,category-games@cn,DIRECT
+  - GEOSITE,microsoft@cn,DIRECT
+  - GEOSITE,apple@cn,DIRECT
+  # [3] 自定义直连补充（来自 custom.yaml）
+  - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+  - DOMAIN-SUFFIX,msftncsi.com,DIRECT
+  - DOMAIN-SUFFIX,nexusedgeio.com,DIRECT
+  # [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（先精准拦截海外 QUIC）
+  - "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn),(DOMAIN-SUFFIX,ms)))),REJECT"
+  - GEOSITE,category-ai-!cn,PROXY
+  - GEOSITE,gfw,PROXY
+  - GEOSITE,geolocation-!cn,PROXY
+  - DOMAIN-SUFFIX,ms,PROXY
+  # [5] 国内域名 & 国内 IP 直连
+  - GEOSITE,cn,DIRECT
+  - GEOIP,CN,DIRECT
+  # [6] 其余未知海外流量 QUIC 拦截 + 最终兜底代理
+  - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
+  - MATCH,PROXY

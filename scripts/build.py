@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
 Zero-dependency builder for proxy-rules-hub.
-Reads custom.yaml and generates synchronized configs for:
-  1. Clash Verge Rev / Mihomo  -> dist/clash-verge/Script.js
-  2. v2rayN / v2rayNG          -> dist/v2rayn/routing.json
-  3. Shadowrocket (iOS)        -> dist/shadowrocket/rules.conf
+Reads custom.yaml and generates synchronized configs for all major proxy clients:
+  1. Clash Verge Rev / Mihomo Party / FlClash -> dist/clash-verge/Script.js
+  2. OpenClash / CMFA / Stash / Mihomo YAML   -> dist/mihomo/override.yaml
+  3. v2rayN / v2rayNG (Xray & sing-box)       -> dist/v2rayn/routing.json
+  4. sing-box 1.11+/1.12+ (SFI / SFA / Core)  -> dist/sing-box/route.json
+  5. Shadowrocket (iOS)                       -> dist/shadowrocket/rules.conf
+  6. Surge / Loon ([Rule] drop-in snippet)    -> dist/surge-loon/rules-snippet.conf
 """
 
 import json
 import os
 import re
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CUSTOM_YAML = os.path.join(ROOT, "custom.yaml")
@@ -46,16 +48,8 @@ def parse_custom_yaml(path):
     return cfg
 
 
-def build_clash_verge_script(cfg):
-    direct_domains = cfg["direct_domains"]
-    proxy_domains = cfg["proxy_domains"]
-    reject_domains = cfg["reject_domains"]
-
-    direct_policy_key = ",".join(f"+.{d}" for d in direct_domains)
-    proxy_policy_key = ",".join(f"+.{d}" for d in proxy_domains)
-
-    # Extra fake-ip-filter entries for custom direct domains
-    extra_fake_ip = [f"+.{d}" for d in direct_domains]
+def get_fake_ip_filter(cfg):
+    extra_fake_ip = [f"+.{d}" for d in cfg["direct_domains"]]
     base_fake_ip = [
         "geosite:private",
         "+.lan",
@@ -82,30 +76,42 @@ def build_clash_verge_script(cfg):
         "xnotify.xboxlive.com",
         "+.mcdn.bilivideo.cn",
     ]
-    fake_ip_filter = []
+    out = []
     for item in base_fake_ip + extra_fake_ip:
-        if item not in fake_ip_filter:
-            fake_ip_filter.append(item)
+        if item not in out:
+            out.append(item)
+    return out
 
-    # Build overseas QUIC OR clause
+
+def get_mihomo_quic_overseas_rule(cfg):
     or_clauses = [
         "(GEOSITE,category-ai-!cn)",
         "(GEOSITE,gfw)",
         "(GEOSITE,geolocation-!cn)",
-    ] + [f"(DOMAIN-SUFFIX,{d})" for d in proxy_domains]
-    quic_overseas_rule = (
-        f"AND,((NETWORK,UDP),(DST-PORT,443),(OR,({','.join(or_clauses)}))),REJECT"
-    )
+    ] + [f"(DOMAIN-SUFFIX,{d})" for d in cfg["proxy_domains"]]
+    return f"AND,((NETWORK,UDP),(DST-PORT,443),(OR,({','.join(or_clauses)}))),REJECT"
 
-    rules_js_lines = []
-    rules_js_lines.append('    // [1] 局域网与私有地址直连')
-    rules_js_lines.append('    "GEOSITE,private,DIRECT",')
-    rules_js_lines.append('    "GEOIP,private,DIRECT,no-resolve",')
-    rules_js_lines.append('')
-    rules_js_lines.append('    // [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 与更新下载直连（0 冲突，防偷跑流量）')
-    rules_js_lines.append('    "GEOSITE,category-games@cn,DIRECT",')
-    rules_js_lines.append('    "GEOSITE,microsoft@cn,DIRECT",')
-    rules_js_lines.append('    "GEOSITE,apple@cn,DIRECT",')
+
+def build_clash_verge_script(cfg):
+    direct_domains = cfg["direct_domains"]
+    proxy_domains = cfg["proxy_domains"]
+    reject_domains = cfg["reject_domains"]
+
+    direct_policy_key = ",".join(f"+.{d}" for d in direct_domains)
+    proxy_policy_key = ",".join(f"+.{d}" for d in proxy_domains)
+    fake_ip_filter = get_fake_ip_filter(cfg)
+    quic_overseas_rule = get_mihomo_quic_overseas_rule(cfg)
+
+    rules_js_lines = [
+        '    // [1] 局域网与私有地址直连',
+        '    "GEOSITE,private,DIRECT",',
+        '    "GEOIP,private,DIRECT,no-resolve",',
+        '',
+        '    // [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 与更新下载直连（0 冲突，防偷跑流量）',
+        '    "GEOSITE,category-games@cn,DIRECT",',
+        '    "GEOSITE,microsoft@cn,DIRECT",',
+        '    "GEOSITE,apple@cn,DIRECT",',
+    ]
     if direct_domains:
         rules_js_lines.append('')
         rules_js_lines.append('    // [3] 自定义直连补充（来自 custom.yaml）')
@@ -116,23 +122,27 @@ def build_clash_verge_script(cfg):
         rules_js_lines.append('    // [3b] 自定义屏蔽（来自 custom.yaml）')
         for d in reject_domains:
             rules_js_lines.append(f'    "DOMAIN-SUFFIX,{d},REJECT",')
-    rules_js_lines.append('')
-    rules_js_lines.append('    // [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（位于 cn 之前，根治重叠与 .ms 泄漏）')
-    rules_js_lines.append('    //     先精准拦截上述海外流量的 QUIC (UDP 443)，强制回退 TCP/HTTP2，不误伤国内 QUIC')
-    rules_js_lines.append(f'    {json.dumps(quic_overseas_rule, ensure_ascii=False)},')
-    rules_js_lines.append('    "GEOSITE,category-ai-!cn," + aiRuleTarget,')
-    rules_js_lines.append('    "GEOSITE,gfw,PROXY",')
-    rules_js_lines.append('    "GEOSITE,geolocation-!cn,PROXY",')
+    rules_js_lines.extend([
+        '',
+        '    // [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（位于 cn 之前，根治重叠与 .ms 泄漏）',
+        '    //     先精准拦截上述海外流量的 QUIC (UDP 443)，强制回退 TCP/HTTP2，不误伤国内 QUIC',
+        f'    {json.dumps(quic_overseas_rule, ensure_ascii=False)},',
+        '    "GEOSITE,category-ai-!cn," + aiRuleTarget,',
+        '    "GEOSITE,gfw,PROXY",',
+        '    "GEOSITE,geolocation-!cn,PROXY",',
+    ])
     for d in proxy_domains:
         rules_js_lines.append(f'    "DOMAIN-SUFFIX,{d},PROXY",')
-    rules_js_lines.append('')
-    rules_js_lines.append('    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC）')
-    rules_js_lines.append('    "GEOSITE,cn,DIRECT",')
-    rules_js_lines.append('    "GEOIP,CN,DIRECT",')
-    rules_js_lines.append('')
-    rules_js_lines.append('    // [6] 其余未收录海外流量的 QUIC 拦截 + 最终兜底代理（明天新出的 AI 也零漏网）')
-    rules_js_lines.append('    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",')
-    rules_js_lines.append('    "MATCH,PROXY",')
+    rules_js_lines.extend([
+        '',
+        '    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC）',
+        '    "GEOSITE,cn,DIRECT",',
+        '    "GEOIP,CN,DIRECT",',
+        '',
+        '    // [6] 其余未收录海外流量的 QUIC 拦截 + 最终兜底代理（明天新出的 AI 也零漏网）',
+        '    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",',
+        '    "MATCH,PROXY",',
+    ])
 
     fake_ip_js = ",\n".join(f"      {json.dumps(x, ensure_ascii=False)}" for x in fake_ip_filter)
     direct_policy_line = (
@@ -437,6 +447,146 @@ function main(config, profileName) {{
 """
 
 
+def build_mihomo_override_yaml(cfg):
+    """Standalone YAML override for OpenClash / Clash Meta for Android / Stash / Mihomo."""
+    direct_domains = cfg["direct_domains"]
+    proxy_domains = cfg["proxy_domains"]
+    reject_domains = cfg["reject_domains"]
+    fake_ip_filter = get_fake_ip_filter(cfg)
+    quic_overseas_rule = get_mihomo_quic_overseas_rule(cfg)
+
+    direct_policy_key = ",".join(f"+.{d}" for d in direct_domains)
+    proxy_policy_key = ",".join(f"+.{d}" for d in proxy_domains)
+
+    lines = [
+        "# Mihomo / OpenClash / Clash Meta for Android (CMFA) / Stash 纯 YAML 规则覆写模板",
+        "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
+        "# 前置要求：你的主代理策略组名称需为 PROXY（如原订阅为其他名称，请将下方 PROXY 替换为对应组名）",
+        "",
+        "mode: rule",
+        "ipv6: false",
+        "unified-delay: true",
+        "tcp-concurrent: true",
+        "find-process-mode: always",
+        "keep-alive-idle: 60",
+        "keep-alive-interval: 15",
+        "geodata-mode: true",
+        "geo-auto-update: true",
+        "geo-update-interval: 24",
+        "geox-url:",
+        '  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"',
+        '  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"',
+        '  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"',
+        "profile:",
+        "  store-selected: true",
+        "  store-fake-ip: true",
+        "",
+        "sniffer:",
+        "  enable: true",
+        "  force-dns-mapping: true",
+        "  parse-pure-ip: true",
+        "  override-destination: true",
+        "  sniff:",
+        "    HTTP:",
+        '      ports: [80, "8080-8880"]',
+        "    TLS:",
+        "      ports: [443, 8443]",
+        "    QUIC:",
+        "      ports: [443, 8443]",
+        "  skip-domain:",
+        '    - "Mijia Cloud"',
+        '    - "+.push.apple.com"',
+        "",
+        "dns:",
+        "  enable: true",
+        "  ipv6: false",
+        "  use-hosts: false",
+        "  enhanced-mode: fake-ip",
+        "  fake-ip-range: 198.18.0.1/16",
+        "  fake-ip-filter-mode: blacklist",
+        "  fake-ip-filter:",
+    ]
+    for item in fake_ip_filter:
+        lines.append(f"    - {json.dumps(item, ensure_ascii=False)}")
+    lines.extend([
+        "  default-nameserver:",
+        "    - 223.5.5.5",
+        "    - 119.29.29.29",
+        "  respect-rules: true",
+        "  proxy-server-nameserver:",
+        '    - "https://223.5.5.5/dns-query#DIRECT"',
+        '    - "https://doh.pub/dns-query#DIRECT"',
+        "  direct-nameserver:",
+        '    - "https://223.5.5.5/dns-query#DIRECT"',
+        '    - "https://doh.pub/dns-query#DIRECT"',
+        "  nameserver:",
+        '    - "https://1.1.1.1/dns-query#PROXY"',
+        '    - "https://8.8.8.8/dns-query#PROXY"',
+        "  nameserver-policy:",
+        '    "geosite:private,category-games@cn,microsoft@cn,apple@cn":',
+        '      - "https://223.5.5.5/dns-query#DIRECT"',
+        '      - "https://doh.pub/dns-query#DIRECT"',
+    ])
+    if direct_policy_key:
+        lines.extend([
+            f"    {json.dumps(direct_policy_key, ensure_ascii=False)}:",
+            '      - "https://223.5.5.5/dns-query#DIRECT"',
+            '      - "https://doh.pub/dns-query#DIRECT"',
+        ])
+    lines.extend([
+        '    "geosite:category-ai-!cn,gfw,geolocation-!cn":',
+        '      - "https://1.1.1.1/dns-query#PROXY"',
+        '      - "https://8.8.8.8/dns-query#PROXY"',
+    ])
+    if proxy_policy_key:
+        lines.extend([
+            f"    {json.dumps(proxy_policy_key, ensure_ascii=False)}:",
+            '      - "https://1.1.1.1/dns-query#PROXY"',
+            '      - "https://8.8.8.8/dns-query#PROXY"',
+        ])
+    lines.extend([
+        '    "geosite:cn":',
+        '      - "https://223.5.5.5/dns-query#DIRECT"',
+        '      - "https://doh.pub/dns-query#DIRECT"',
+        "",
+        "rules:",
+        "  # [1] 局域网与私有地址直连",
+        "  - GEOSITE,private,DIRECT",
+        "  - GEOIP,private,DIRECT,no-resolve",
+        "  # [2] 微软 / 苹果 / Steam 国内 CDN 直连",
+        "  - GEOSITE,category-games@cn,DIRECT",
+        "  - GEOSITE,microsoft@cn,DIRECT",
+        "  - GEOSITE,apple@cn,DIRECT",
+    ])
+    if direct_domains:
+        lines.append("  # [3] 自定义直连补充（来自 custom.yaml）")
+        for d in direct_domains:
+            lines.append(f"  - DOMAIN-SUFFIX,{d},DIRECT")
+    if reject_domains:
+        lines.append("  # [3b] 自定义屏蔽（来自 custom.yaml）")
+        for d in reject_domains:
+            lines.append(f"  - DOMAIN-SUFFIX,{d},REJECT")
+    lines.extend([
+        "  # [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（先精准拦截海外 QUIC）",
+        f"  - {json.dumps(quic_overseas_rule, ensure_ascii=False)}",
+        "  - GEOSITE,category-ai-!cn,PROXY",
+        "  - GEOSITE,gfw,PROXY",
+        "  - GEOSITE,geolocation-!cn,PROXY",
+    ])
+    for d in proxy_domains:
+        lines.append(f"  - DOMAIN-SUFFIX,{d},PROXY")
+    lines.extend([
+        "  # [5] 国内域名 & 国内 IP 直连",
+        "  - GEOSITE,cn,DIRECT",
+        "  - GEOIP,CN,DIRECT",
+        "  # [6] 其余未知海外流量 QUIC 拦截 + 最终兜底代理",
+        '  - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"',
+        "  - MATCH,PROXY",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def build_v2rayn_routing(cfg):
     direct_extra = [f"domain:{d}" for d in cfg["direct_domains"]]
     proxy_extra = [f"domain:{d}" for d in cfg["proxy_domains"]]
@@ -540,11 +690,161 @@ def build_v2rayn_routing(cfg):
     return json.dumps(rules, ensure_ascii=False, indent=2) + "\n"
 
 
-def build_shadowrocket_conf(cfg):
+def build_singbox_route(cfg):
+    """Modern sing-box 1.11+/1.12+ route block with binary .srs rule_sets and native actions."""
+    direct_domains = cfg["direct_domains"]
+    proxy_domains = cfg["proxy_domains"]
+    reject_domains = cfg["reject_domains"]
+
+    rules = [
+        {"action": "sniff"},
+        {"protocol": "dns", "action": "hijack-dns"},
+        {"ip_is_private": True, "outbound": "direct"},
+        {
+            "rule_set": [
+                "geosite-private",
+                "geosite-category-games-cn",
+                "geosite-microsoft-cn",
+                "geosite-apple-cn",
+            ],
+            "outbound": "direct",
+        },
+    ]
+
+    if direct_domains:
+        rules.append({"domain_suffix": direct_domains, "outbound": "direct"})
+
+    if reject_domains:
+        rules.append({"domain_suffix": reject_domains, "action": "reject"})
+
+    # Surgical overseas QUIC (UDP 443) reject -> forces TCP/HTTP2 without touching domestic QUIC
+    rules.append(
+        {
+            "network": "udp",
+            "port": 443,
+            "rule_set": [
+                "geosite-category-ai-!cn",
+                "geosite-gfw",
+                "geosite-geolocation-!cn",
+            ],
+            "action": "reject",
+        }
+    )
+    if proxy_domains:
+        rules.append(
+            {
+                "network": "udp",
+                "port": 443,
+                "domain_suffix": proxy_domains,
+                "action": "reject",
+            }
+        )
+
+    rules.append(
+        {
+            "rule_set": [
+                "geosite-category-ai-!cn",
+                "geosite-gfw",
+                "geosite-geolocation-!cn",
+            ],
+            "outbound": "proxy",
+        }
+    )
+    if proxy_domains:
+        rules.append({"domain_suffix": proxy_domains, "outbound": "proxy"})
+
+    # Separate geosite-cn and geoip-cn so domain matching finishes before IP lookup
+    rules.extend(
+        [
+            {"rule_set": "geosite-cn", "outbound": "direct"},
+            {"rule_set": "geoip-cn", "outbound": "direct"},
+            {"network": "udp", "port": 443, "action": "reject"},
+        ]
+    )
+
+    srs_base = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"
+    rule_sets = [
+        ("geosite-private", f"{srs_base}/geo/geosite/private.srs"),
+        ("geosite-category-games-cn", f"{srs_base}/geo/geosite/category-games@cn.srs"),
+        ("geosite-microsoft-cn", f"{srs_base}/geo/geosite/microsoft@cn.srs"),
+        ("geosite-apple-cn", f"{srs_base}/geo/geosite/apple@cn.srs"),
+        ("geosite-category-ai-!cn", f"{srs_base}/geo/geosite/category-ai-!cn.srs"),
+        ("geosite-gfw", f"{srs_base}/geo/geosite/gfw.srs"),
+        ("geosite-geolocation-!cn", f"{srs_base}/geo/geosite/geolocation-!cn.srs"),
+        ("geosite-cn", f"{srs_base}/geo/geosite/cn.srs"),
+        ("geoip-cn", f"{srs_base}/geo/geoip/cn.srs"),
+    ]
+
+    doc = {
+        "route": {
+            "auto_detect_interface": True,
+            "final": "proxy",
+            "rules": rules,
+            "rule_set": [
+                {
+                    "type": "remote",
+                    "tag": tag,
+                    "format": "binary",
+                    "url": url,
+                    "download_detour": "direct",
+                    "update_interval": "1d",
+                }
+                for tag, url in rule_sets
+            ],
+        }
+    }
+    return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+
+
+def _build_surge_rule_lines(cfg, final_line):
     direct_lines = [f"DOMAIN-SUFFIX,{d},DIRECT" for d in cfg["direct_domains"]]
     reject_lines = [f"DOMAIN-SUFFIX,{d},REJECT" for d in cfg["reject_domains"]]
     proxy_lines = [f"DOMAIN-SUFFIX,{d},PROXY" for d in cfg["proxy_domains"]]
 
+    lines = [
+        "[Rule]",
+        "# [1] 局域网与私有地址直连",
+        "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/private.txt,DIRECT",
+        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/classical/private.list,DIRECT,no-resolve",
+        "",
+        "# [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 直连（0 冲突，省流量）",
+        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-games@cn.list,DIRECT",
+        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list,DIRECT",
+        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list,DIRECT",
+    ]
+    if direct_lines:
+        lines.append("")
+        lines.append("# [3] 自定义直连补充（来自 custom.yaml）")
+        lines.extend(direct_lines)
+    if reject_lines:
+        lines.append("")
+        lines.append("# [3b] 自定义屏蔽（来自 custom.yaml）")
+        lines.extend(reject_lines)
+    lines.extend(
+        [
+            "",
+            "# [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（位于国内规则之前，根治重叠与 .ms 泄漏）",
+            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-ai-!cn.list,PROXY",
+            "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/gfw.txt,PROXY",
+            "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/proxy.txt,PROXY",
+        ]
+    )
+    lines.extend(proxy_lines)
+    lines.extend(
+        [
+            "",
+            "# [5] 国内域名（iOS 低内存 DOMAIN-SET）& 国内 IP 直连",
+            "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/direct.txt,DIRECT",
+            "GEOIP,CN,DIRECT",
+            "",
+            "# [6] 最终兜底全部走代理（明天新出的 AI 也零漏网）",
+            final_line,
+        ]
+    )
+    return lines
+
+
+def build_shadowrocket_conf(cfg):
     parts = [
         "# Shadowrocket 一劳永逸极简自动进化配置",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
@@ -565,54 +865,22 @@ def build_shadowrocket_conf(cfg):
         "block-quic = all-proxy",
         "use-local-host-item-for-proxy = false",
         "",
-        "[Rule]",
-        "# [1] 局域网与私有地址直连",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/private.txt,DIRECT",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/classical/private.list,DIRECT,no-resolve",
-        "",
-        "# [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 直连（0 冲突，省流量）",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-games@cn.list,DIRECT",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list,DIRECT",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list,DIRECT",
     ]
+    parts.extend(_build_surge_rule_lines(cfg, "FINAL,PROXY"))
+    parts.extend(["", "[Host]", "localhost = 127.0.0.1", ""])
+    return "\n".join(parts)
 
-    if direct_lines:
-        parts.append("")
-        parts.append("# [3] 自定义直连补充（来自 custom.yaml）")
-        parts.extend(direct_lines)
 
-    if reject_lines:
-        parts.append("")
-        parts.append("# [3b] 自定义屏蔽（来自 custom.yaml）")
-        parts.extend(reject_lines)
-
-    parts.extend(
-        [
-            "",
-            "# [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（位于国内规则之前，根治重叠与 .ms 泄漏）",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-ai-!cn.list,PROXY",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/gfw.txt,PROXY",
-            "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/proxy.txt,PROXY",
-        ]
-    )
-    parts.extend(proxy_lines)
-
-    parts.extend(
-        [
-            "",
-            "# [5] 国内域名（iOS 低内存 DOMAIN-SET）& 国内 IP 直连",
-            "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/direct.txt,DIRECT",
-            "GEOIP,CN,DIRECT",
-            "",
-            "# [6] 最终兜底全部走代理（明天新出的 AI 也零漏网）",
-            "FINAL,PROXY",
-            "",
-            "[Host]",
-            "localhost = 127.0.0.1",
-            "",
-        ]
-    )
-
+def build_surge_loon_snippet(cfg):
+    parts = [
+        "# Surge / Loon 通用 [Rule] 规则段（直接替换或粘贴进你的 Surge / Loon 配置 [Rule] 区）",
+        "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
+        "# 说明：请确保你的主策略组命名为 PROXY（或批量替换下方 PROXY 为你的主策略组名）。",
+        "# 建议在 Surge [General] 中保留：dns-server = https://223.5.5.5/dns-query, https://doh.pub/dns-query",
+        "",
+    ]
+    parts.extend(_build_surge_rule_lines(cfg, "FINAL,PROXY,dns-failed"))
+    parts.append("")
     return "\n".join(parts)
 
 
@@ -627,9 +895,12 @@ def write_output(rel_path, content):
 def main():
     cfg = parse_custom_yaml(CUSTOM_YAML)
     write_output("clash-verge/Script.js", build_clash_verge_script(cfg))
+    write_output("mihomo/override.yaml", build_mihomo_override_yaml(cfg))
     write_output("v2rayn/routing.json", build_v2rayn_routing(cfg))
+    write_output("sing-box/route.json", build_singbox_route(cfg))
     write_output("shadowrocket/rules.conf", build_shadowrocket_conf(cfg))
-    print("All 3 client outputs built successfully.")
+    write_output("surge-loon/rules-snippet.conf", build_surge_loon_snippet(cfg))
+    print("All 6 client outputs built successfully.")
 
 
 if __name__ == "__main__":
