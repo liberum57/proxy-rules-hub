@@ -270,21 +270,12 @@ function main(config, profileName) {{
   }}
   proxyGroups.push(mainGroup);
 
-  // 多地区含港俄节点的机场：自动生成 AI 专用组，避免最低延迟选到香港导致 ChatGPT/Claude/Gemini/Muse 403
+  // 多地区含港俄节点的机场：自动生成精简「AI 专用」组（排除港澳俄节点，默认固定非港俄节点防频繁跳 IP 风控）
   if (needDedicatedAiGroup) {{
     proxyGroups.push({{
       name: "AI 专用",
       type: "select",
-      proxies: ["AI 自动优选", "PROXY"].concat(aiSafeNames),
-    }});
-    proxyGroups.push({{
-      name: "AI 自动优选",
-      type: "url-test",
-      url: TEST_URL,
-      interval: 300,
-      tolerance: 50,
-      lazy: true,
-      proxies: aiSafeNames,
+      proxies: aiSafeNames.concat(["PROXY"]),
     }});
   }}
 
