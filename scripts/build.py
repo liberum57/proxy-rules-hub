@@ -824,11 +824,11 @@ def _build_surge_rule_lines(cfg, final_line):
     lines.extend(
         [
             "",
-            "# [5] 国内域名（iOS 低内存 DOMAIN-SET）& 国内 IP 直连",
+            "# [5] 国内域名（iOS 低内存 DOMAIN-SET）& 国内 IP 直连（no-resolve 防止未知海外域名触发本地 DNS 泄露）",
             "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/direct.txt,DIRECT",
-            "GEOIP,CN,DIRECT",
+            "GEOIP,CN,DIRECT,no-resolve",
             "",
-            "# [6] 最终兜底全部走代理（明天新出的 AI 也零漏网）",
+            "# [6] 最终兜底全部走代理（由远端节点解析 DNS，彻底杜绝本地 DNS 泄露）",
             final_line,
         ]
     )
@@ -846,10 +846,12 @@ def build_shadowrocket_conf(cfg):
         "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 127.0.0.1, localhost, *.local, *.lan",
         "bypass-tun = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32",
         "dns-server = https://223.5.5.5/dns-query, https://doh.pub/dns-query",
-        "fallback-dns-server = system",
+        "fallback-dns-server = https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
         "ipv6 = false",
         "prefer-ipv6 = false",
         "dns-direct-system = false",
+        "dns-fallback-system = false",
+        "dns-direct-fallback-proxy = true",
         "icmp-auto-reply = true",
         "always-reject-url-rewrite = false",
         "private-ip-answer = true",
