@@ -179,13 +179,18 @@ def build_clash_verge_script(cfg):
 const INFO_NODE_REGEX =
   /剩余|流量|到期|过期|套餐|官网|网址|重置|更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic|reset/i;
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中）
-const AI_BLOCKED_REGION_REGEX =
+// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中，兼容中英文大小写节点名且零误伤）
+const AI_BLOCKED_REGION_STRICT =
   /香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKT|HKBN|MO|RU|CN)(?:[^A-Za-z]|$)/;
+const AI_BLOCKED_REGION_EN = /hong\s*kong|macau|macao|russia/i;
+
+function isAiBlockedRegion(name) {{
+  return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
+}}
 
 const CN_DOH = [
   "https://223.5.5.5/dns-query#DIRECT",
-  "https://doh.pub/dns-query#DIRECT",
+  "https://1.12.12.12/dns-query#DIRECT",
 ];
 
 const OVERSEAS_DOH = [
@@ -255,10 +260,10 @@ function main(config, profileName) {{
 
   // 检测是否同时包含「AI 封锁地区节点」与「AI 可用地区节点」
   const hasBlockedAiNode = realProxyNames.some(function (n) {{
-    return AI_BLOCKED_REGION_REGEX.test(n);
+    return isAiBlockedRegion(n);
   }});
   const aiSafeNames = realProxyNames.filter(function (n) {{
-    return !AI_BLOCKED_REGION_REGEX.test(n);
+    return !isAiBlockedRegion(n);
   }});
   const needDedicatedAiGroup = hasBlockedAiNode && aiSafeNames.length > 0;
   const aiRuleTarget = needDedicatedAiGroup ? "AI 专用" : "PROXY";
@@ -341,6 +346,7 @@ function main(config, profileName) {{
     geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
     geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
     mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+    asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
   }};
   config["profile"] = {{
     "store-selected": true,
@@ -358,7 +364,7 @@ function main(config, profileName) {{
       TLS: {{ ports: [443, 8443] }},
       QUIC: {{ ports: [443, 8443] }},
     }},
-    "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
+    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.push.apple.com"],
   }};
 
   // 5. TUN 优化参数（保留 Clash Verge 界面上的 TUN 开关状态，不强行覆盖开关）
@@ -485,6 +491,7 @@ def build_mihomo_override_yaml(cfg):
         '  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"',
         '  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"',
         '  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"',
+        '  asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"',
         "profile:",
         "  store-selected: true",
         "  store-fake-ip: true",
@@ -503,6 +510,7 @@ def build_mihomo_override_yaml(cfg):
         "      ports: [443, 8443]",
         "  skip-domain:",
         '    - "Mijia Cloud"',
+        '    - "dlg.io.mi.com"',
         '    - "+.push.apple.com"',
         "",
         "dns:",
@@ -523,23 +531,23 @@ def build_mihomo_override_yaml(cfg):
         "  respect-rules: true",
         "  proxy-server-nameserver:",
         '    - "https://223.5.5.5/dns-query#DIRECT"',
-        '    - "https://doh.pub/dns-query#DIRECT"',
+        '    - "https://1.12.12.12/dns-query#DIRECT"',
         "  direct-nameserver:",
         '    - "https://223.5.5.5/dns-query#DIRECT"',
-        '    - "https://doh.pub/dns-query#DIRECT"',
+        '    - "https://1.12.12.12/dns-query#DIRECT"',
         "  nameserver:",
         '    - "https://1.1.1.1/dns-query#PROXY"',
         '    - "https://8.8.8.8/dns-query#PROXY"',
         "  nameserver-policy:",
         '    "geosite:private,category-games@cn,microsoft@cn,apple@cn":',
         '      - "https://223.5.5.5/dns-query#DIRECT"',
-        '      - "https://doh.pub/dns-query#DIRECT"',
+        '      - "https://1.12.12.12/dns-query#DIRECT"',
     ])
     if direct_policy_key:
         lines.extend([
             f"    {json.dumps(direct_policy_key, ensure_ascii=False)}:",
             '      - "https://223.5.5.5/dns-query#DIRECT"',
-            '      - "https://doh.pub/dns-query#DIRECT"',
+            '      - "https://1.12.12.12/dns-query#DIRECT"',
         ])
     lines.extend([
         '    "geosite:category-ai-!cn,gfw,geolocation-!cn":',
@@ -555,7 +563,7 @@ def build_mihomo_override_yaml(cfg):
     lines.extend([
         '    "geosite:cn":',
         '      - "https://223.5.5.5/dns-query#DIRECT"',
-        '      - "https://doh.pub/dns-query#DIRECT"',
+        '      - "https://1.12.12.12/dns-query#DIRECT"',
         "",
         "rules:",
         "  # [1] 局域网与私有地址直连",
@@ -707,7 +715,7 @@ def build_v2rayn_dns_xray(cfg):
         "queryStrategy": "UseIPv4",
         "servers": [
             {
-                "address": "https://223.5.5.5/dns-query",
+                "address": "https+local://223.5.5.5/dns-query",
                 "domains": [
                     "geosite:private",
                     "geosite:category-games@cn",
@@ -725,7 +733,7 @@ def build_v2rayn_dns_xray(cfg):
                 ] + proxy_extra,
             },
             {
-                "address": "https://223.5.5.5/dns-query",
+                "address": "https+local://223.5.5.5/dns-query",
                 "domains": ["geosite:cn"],
                 "expectIPs": ["geoip:cn"],
             },
@@ -737,7 +745,9 @@ def build_v2rayn_dns_xray(cfg):
 
 
 def build_singbox_dns_obj(cfg):
-    """Shared zero-DNS-leak sing-box 1.12+ DNS block (pure IP DoH, ipv4_only, remote final)."""
+    """Shared zero-DNS-leak sing-box 1.12+ DNS block (pure IP DoH, ipv4_only, remote final).
+    Uses exact v2rayN-compatible tag names (geosite-*@cn) so both standalone sing-box and v2rayN match 1:1.
+    """
     direct_domains = cfg["direct_domains"]
     proxy_domains = cfg["proxy_domains"]
 
@@ -745,9 +755,9 @@ def build_singbox_dns_obj(cfg):
         {
             "rule_set": [
                 "geosite-private",
-                "geosite-category-games-cn",
-                "geosite-microsoft-cn",
-                "geosite-apple-cn",
+                "geosite-category-games@cn",
+                "geosite-microsoft@cn",
+                "geosite-apple@cn",
             ],
             "server": "dns-direct",
         },
@@ -812,9 +822,9 @@ def build_singbox_full_dns_route(cfg):
         {
             "rule_set": [
                 "geosite-private",
-                "geosite-category-games-cn",
-                "geosite-microsoft-cn",
-                "geosite-apple-cn",
+                "geosite-category-games@cn",
+                "geosite-microsoft@cn",
+                "geosite-apple@cn",
             ],
             "outbound": "direct",
         },
@@ -874,9 +884,9 @@ def build_singbox_full_dns_route(cfg):
     srs_base = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"
     rule_sets = [
         ("geosite-private", f"{srs_base}/geo/geosite/private.srs"),
-        ("geosite-category-games-cn", f"{srs_base}/geo/geosite/category-games@cn.srs"),
-        ("geosite-microsoft-cn", f"{srs_base}/geo/geosite/microsoft@cn.srs"),
-        ("geosite-apple-cn", f"{srs_base}/geo/geosite/apple@cn.srs"),
+        ("geosite-category-games@cn", f"{srs_base}/geo/geosite/category-games@cn.srs"),
+        ("geosite-microsoft@cn", f"{srs_base}/geo/geosite/microsoft@cn.srs"),
+        ("geosite-apple@cn", f"{srs_base}/geo/geosite/apple@cn.srs"),
         ("geosite-category-ai-!cn", f"{srs_base}/geo/geosite/category-ai-!cn.srs"),
         ("geosite-gfw", f"{srs_base}/geo/geosite/gfw.srs"),
         ("geosite-geolocation-!cn", f"{srs_base}/geo/geosite/geolocation-!cn.srs"),
@@ -961,16 +971,33 @@ def _build_surge_rule_lines(cfg, final_line):
 
 
 def build_shadowrocket_conf(cfg):
+    # 严格限定仅对纯局域网/Captive门户/时间同步/QQ本地登录/自定义直连域名返回真实 IP，绝不包含通配海外域名防止 DNS 泄露
+    real_ip_list = [
+        "*.lan",
+        "*.local",
+        "*.arpa",
+        "captive.apple.com",
+        "time.apple.com",
+        "time-ios.apple.com",
+        "time.asia.apple.com",
+        "time.windows.com",
+        "time1.cloud.tencent.com",
+        "ntp.aliyun.com",
+        "localhost.ptlogin2.qq.com",
+        "localhost.sec.qq.com",
+        "localhost.work.weixin.qq.com",
+    ] + [f"*.{d}" for d in cfg["direct_domains"]]
+
     parts = [
         "# Shadowrocket 一劳永逸极简自动进化配置（0 DNS 泄露加固版）",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
-        "# 说明：全部 IP 规则已显式内联 no-resolve，所有远程列表均为纯域名无隐藏 IP 规则，彻底杜绝未知域名触发本地 DNS 泄露。",
+        "# 说明：全部 DoH 均为纯 IP（0 引导解析泄露）、全部 IP 规则显式内联 no-resolve、所有远程列表均为纯域名无隐藏 IP 规则。",
         "",
         "[General]",
         "bypass-system = true",
-        "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 127.0.0.1, localhost, *.local, *.lan",
+        "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.1, localhost, *.local, *.lan",
         "bypass-tun = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32",
-        "dns-server = https://223.5.5.5/dns-query, https://doh.pub/dns-query",
+        "dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query",
         "fallback-dns-server = https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
         "ipv6 = false",
         "prefer-ipv6 = false",
@@ -982,6 +1009,7 @@ def build_shadowrocket_conf(cfg):
         "private-ip-answer = true",
         "block-quic = all-proxy",
         "use-local-host-item-for-proxy = false",
+        f"always-real-ip = {', '.join(real_ip_list)}",
         "",
     ]
     parts.extend(_build_surge_rule_lines(cfg, "FINAL,PROXY"))
@@ -994,7 +1022,7 @@ def build_surge_loon_snippet(cfg):
         "# Surge / Loon 通用 [Rule] 规则段（0 DNS 泄露加固版，直接替换或粘贴进你的 [Rule] 区）",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
         "# 说明：请确保主策略组名为 PROXY；所有 IP 规则均已显式带 no-resolve，避免触发本地 DNS 泄露。",
-        "# 建议在 [General] 中关闭 IPv6 并使用加密 DoH：dns-server = https://223.5.5.5/dns-query, https://doh.pub/dns-query",
+        "# 建议在 [General] 中关闭 IPv6 并使用纯 IP 加密 DoH：dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query",
         "",
     ]
     parts.extend(_build_surge_rule_lines(cfg, "FINAL,PROXY"))

@@ -5,13 +5,18 @@
 const INFO_NODE_REGEX =
   /剩余|流量|到期|过期|套餐|官网|网址|重置|更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic|reset/i;
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中）
-const AI_BLOCKED_REGION_REGEX =
+// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中，兼容中英文大小写节点名且零误伤）
+const AI_BLOCKED_REGION_STRICT =
   /香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKT|HKBN|MO|RU|CN)(?:[^A-Za-z]|$)/;
+const AI_BLOCKED_REGION_EN = /hong\s*kong|macau|macao|russia/i;
+
+function isAiBlockedRegion(name) {
+  return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
+}
 
 const CN_DOH = [
   "https://223.5.5.5/dns-query#DIRECT",
-  "https://doh.pub/dns-query#DIRECT",
+  "https://1.12.12.12/dns-query#DIRECT",
 ];
 
 const OVERSEAS_DOH = [
@@ -81,10 +86,10 @@ function main(config, profileName) {
 
   // 检测是否同时包含「AI 封锁地区节点」与「AI 可用地区节点」
   const hasBlockedAiNode = realProxyNames.some(function (n) {
-    return AI_BLOCKED_REGION_REGEX.test(n);
+    return isAiBlockedRegion(n);
   });
   const aiSafeNames = realProxyNames.filter(function (n) {
-    return !AI_BLOCKED_REGION_REGEX.test(n);
+    return !isAiBlockedRegion(n);
   });
   const needDedicatedAiGroup = hasBlockedAiNode && aiSafeNames.length > 0;
   const aiRuleTarget = needDedicatedAiGroup ? "AI 专用" : "PROXY";
@@ -167,6 +172,7 @@ function main(config, profileName) {
     geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
     geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
     mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+    asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
   };
   config["profile"] = {
     "store-selected": true,
@@ -184,7 +190,7 @@ function main(config, profileName) {
       TLS: { ports: [443, 8443] },
       QUIC: { ports: [443, 8443] },
     },
-    "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
+    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.push.apple.com"],
   };
 
   // 5. TUN 优化参数（保留 Clash Verge 界面上的 TUN 开关状态，不强行覆盖开关）

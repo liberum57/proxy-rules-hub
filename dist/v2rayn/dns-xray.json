@@ -2,7 +2,7 @@
   "queryStrategy": "UseIPv4",
   "servers": [
     {
-      "address": "https://223.5.5.5/dns-query",
+      "address": "https+local://223.5.5.5/dns-query",
       "domains": [
         "geosite:private",
         "geosite:category-games@cn",
@@ -24,7 +24,7 @@
       ]
     },
     {
-      "address": "https://223.5.5.5/dns-query",
+      "address": "https+local://223.5.5.5/dns-query",
       "domains": [
         "geosite:cn"
       ],
