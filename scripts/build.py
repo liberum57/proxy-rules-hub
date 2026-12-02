@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
 Zero-dependency builder for proxy-rules-hub.
-Reads custom.yaml and generates synchronized configs for all major proxy clients:
+Reads custom.yaml and generates synchronized, zero-DNS-leak configs for all major proxy clients:
   1. Clash Verge Rev / Mihomo Party / FlClash -> dist/clash-verge/Script.js
   2. OpenClash / CMFA / Stash / Mihomo YAML   -> dist/mihomo/override.yaml
   3. v2rayN / v2rayNG (Xray & sing-box)       -> dist/v2rayn/routing.json
-  4. sing-box 1.11+/1.12+ (SFI / SFA / Core)  -> dist/sing-box/route.json
+                                              -> dist/v2rayn/dns-xray.json
+                                              -> dist/v2rayn/dns-singbox.json
+  4. sing-box 1.12+ (SFI / SFA / Core)        -> dist/sing-box/route.json (full dns + route)
   5. Shadowrocket (iOS)                       -> dist/shadowrocket/rules.conf
   6. Surge / Loon ([Rule] drop-in snippet)    -> dist/surge-loon/rules-snippet.conf
 """
@@ -17,6 +19,20 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CUSTOM_YAML = os.path.join(ROOT, "custom.yaml")
 DIST_DIR = os.path.join(ROOT, "dist")
+
+# Permanent IETF RFC private/local CIDRs (inline with explicit no-resolve so clients never trigger local DNS)
+INLINE_PRIVATE_CIDRS = [
+    ("IP-CIDR", "10.0.0.0/8"),
+    ("IP-CIDR", "100.64.0.0/10"),
+    ("IP-CIDR", "127.0.0.0/8"),
+    ("IP-CIDR", "169.254.0.0/16"),
+    ("IP-CIDR", "172.16.0.0/12"),
+    ("IP-CIDR", "192.168.0.0/16"),
+    ("IP-CIDR", "224.0.0.0/4"),
+    ("IP-CIDR", "255.255.255.255/32"),
+    ("IP-CIDR6", "fc00::/7"),
+    ("IP-CIDR6", "fe80::/10"),
+]
 
 
 def parse_custom_yaml(path):
@@ -135,7 +151,7 @@ def build_clash_verge_script(cfg):
         rules_js_lines.append(f'    "DOMAIN-SUFFIX,{d},PROXY",')
     rules_js_lines.extend([
         '',
-        '    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC）',
+        '    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC；未收录域名由 #PROXY DNS 解析，0 泄露）',
         '    "GEOSITE,cn,DIRECT",',
         '    "GEOIP,CN,DIRECT",',
         '',
@@ -425,8 +441,9 @@ function main(config, profileName) {{
     "nameserver-policy": nameserverPolicy,
   }};
 
-  // 清理机场自带的冗余 rule-providers，避免启动时拉取无用外部列表
+  // 清理机场自带的冗余 rule-providers 与陈旧静态 hosts
   delete config["rule-providers"];
+  delete config["hosts"];
 
   // 7. 极简全自动进化分流规则
   config["rules"] = [
@@ -567,7 +584,7 @@ def build_mihomo_override_yaml(cfg):
     for d in proxy_domains:
         lines.append(f"  - DOMAIN-SUFFIX,{d},PROXY")
     lines.extend([
-        "  # [5] 国内域名 & 国内 IP 直连",
+        "  # [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）",
         "  - GEOSITE,cn,DIRECT",
         "  - GEOIP,CN,DIRECT",
         "  # [6] 其余未知海外流量 QUIC 拦截 + 最终兜底代理",
@@ -658,7 +675,7 @@ def build_v2rayn_routing(cfg):
                 "outboundTag": "direct",
                 "ip": ["geoip:cn"],
                 "enabled": True,
-                "remarks": "7. 国内 IP 直连",
+                "remarks": "7. 国内 IP 直连（配合 dns-xray.json 或 domainStrategy=AsIs 均 0 泄露）",
             },
             {
                 "type": "field",
@@ -681,8 +698,109 @@ def build_v2rayn_routing(cfg):
     return json.dumps(rules, ensure_ascii=False, indent=2) + "\n"
 
 
-def build_singbox_route(cfg):
-    """Modern sing-box 1.11+/1.12+ route block with binary .srs rule_sets and native actions."""
+def build_v2rayn_dns_xray(cfg):
+    """Zero-DNS-leak Xray DNS config for v2rayN (Settings -> DNS Settings -> Xray)."""
+    direct_extra = [f"domain:{d}" for d in cfg["direct_domains"]]
+    proxy_extra = [f"domain:{d}" for d in cfg["proxy_domains"]]
+
+    doc = {
+        "queryStrategy": "UseIPv4",
+        "servers": [
+            {
+                "address": "https://223.5.5.5/dns-query",
+                "domains": [
+                    "geosite:private",
+                    "geosite:category-games@cn",
+                    "geosite:microsoft@cn",
+                    "geosite:apple@cn",
+                ] + direct_extra,
+                "skipFallback": True,
+            },
+            {
+                "address": "https://1.1.1.1/dns-query",
+                "domains": [
+                    "geosite:category-ai-!cn",
+                    "geosite:gfw",
+                    "geosite:geolocation-!cn",
+                ] + proxy_extra,
+            },
+            {
+                "address": "https://223.5.5.5/dns-query",
+                "domains": ["geosite:cn"],
+                "expectIPs": ["geoip:cn"],
+            },
+            "https://1.1.1.1/dns-query",
+            "https://8.8.8.8/dns-query",
+        ],
+    }
+    return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
+
+
+def build_singbox_dns_obj(cfg):
+    """Shared zero-DNS-leak sing-box 1.12+ DNS block (pure IP DoH, ipv4_only, remote final)."""
+    direct_domains = cfg["direct_domains"]
+    proxy_domains = cfg["proxy_domains"]
+
+    dns_rules = [
+        {
+            "rule_set": [
+                "geosite-private",
+                "geosite-category-games-cn",
+                "geosite-microsoft-cn",
+                "geosite-apple-cn",
+            ],
+            "server": "dns-direct",
+        },
+    ]
+    if direct_domains:
+        dns_rules.append({"domain_suffix": direct_domains, "server": "dns-direct"})
+
+    dns_rules.append(
+        {
+            "rule_set": [
+                "geosite-category-ai-!cn",
+                "geosite-gfw",
+                "geosite-geolocation-!cn",
+            ],
+            "server": "dns-remote",
+        }
+    )
+    if proxy_domains:
+        dns_rules.append({"domain_suffix": proxy_domains, "server": "dns-remote"})
+
+    dns_rules.append({"rule_set": "geosite-cn", "server": "dns-direct"})
+
+    return {
+        "servers": [
+            {
+                "tag": "dns-remote",
+                "type": "https",
+                "server": "1.1.1.1",
+                "server_port": 443,
+                "detour": "proxy",
+            },
+            {
+                "tag": "dns-direct",
+                "type": "https",
+                "server": "223.5.5.5",
+                "server_port": 443,
+                "detour": "direct",
+            },
+        ],
+        "rules": dns_rules,
+        "final": "dns-remote",
+        "strategy": "ipv4_only",
+        "independent_cache": True,
+    }
+
+
+def build_v2rayn_dns_singbox(cfg):
+    """Zero-DNS-leak sing-box 1.12+ DNS snippet for v2rayN (Settings -> DNS Settings -> sing-box)."""
+    return json.dumps(build_singbox_dns_obj(cfg), ensure_ascii=False, indent=2) + "\n"
+
+
+def build_singbox_full_dns_route(cfg):
+    """Complete zero-DNS-leak sing-box 1.12+ dns + route config with binary .srs rule_sets."""
     direct_domains = cfg["direct_domains"]
     proxy_domains = cfg["proxy_domains"]
     reject_domains = cfg["reject_domains"]
@@ -744,7 +862,7 @@ def build_singbox_route(cfg):
     if proxy_domains:
         rules.append({"domain_suffix": proxy_domains, "outbound": "proxy"})
 
-    # Separate geosite-cn and geoip-cn so domain matching finishes before IP lookup
+    # Separate geosite-cn and geoip-cn; geoip-cn resolves unlisted domains via dns-remote (0 DNS leak)
     rules.extend(
         [
             {"rule_set": "geosite-cn", "outbound": "direct"},
@@ -767,7 +885,9 @@ def build_singbox_route(cfg):
     ]
 
     doc = {
+        "dns": build_singbox_dns_obj(cfg),
         "route": {
+            "default_domain_resolver": "dns-direct",
             "auto_detect_interface": True,
             "final": "proxy",
             "rules": rules,
@@ -782,7 +902,7 @@ def build_singbox_route(cfg):
                 }
                 for tag, url in rule_sets
             ],
-        }
+        },
     }
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
@@ -791,18 +911,23 @@ def _build_surge_rule_lines(cfg, final_line):
     direct_lines = [f"DOMAIN-SUFFIX,{d},DIRECT" for d in cfg["direct_domains"]]
     reject_lines = [f"DOMAIN-SUFFIX,{d},REJECT" for d in cfg["reject_domains"]]
     proxy_lines = [f"DOMAIN-SUFFIX,{d},PROXY" for d in cfg["proxy_domains"]]
+    inline_priv = [f"{kind},{cidr},DIRECT,no-resolve" for kind, cidr in INLINE_PRIVATE_CIDRS]
 
     lines = [
         "[Rule]",
-        "# [1] 局域网与私有地址直连",
+        "# [1] 局域网与私有地址直连（全部显式内联 no-resolve，绝不触发本地 DNS 解析）",
         "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/private.txt,DIRECT",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/classical/private.list,DIRECT,no-resolve",
-        "",
-        "# [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 直连（0 冲突，省流量）",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-games@cn.list,DIRECT",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list,DIRECT",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list,DIRECT",
     ]
+    lines.extend(inline_priv)
+    lines.extend(
+        [
+            "",
+            "# [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 直连（纯域名列表，0 IP 规则，0 冲突）",
+            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-games@cn.list,DIRECT",
+            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list,DIRECT",
+            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list,DIRECT",
+        ]
+    )
     if direct_lines:
         lines.append("")
         lines.append("# [3] 自定义直连补充（来自 custom.yaml）")
@@ -824,7 +949,7 @@ def _build_surge_rule_lines(cfg, final_line):
     lines.extend(
         [
             "",
-            "# [5] 国内域名（iOS 低内存 DOMAIN-SET）& 国内 IP 直连（no-resolve 防止未知海外域名触发本地 DNS 泄露）",
+            "# [5] 国内域名（iOS 低内存 DOMAIN-SET）& 国内 IP 直连（no-resolve 彻底防止未知海外域名触发本地 DNS 泄露）",
             "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/direct.txt,DIRECT",
             "GEOIP,CN,DIRECT,no-resolve",
             "",
@@ -837,9 +962,9 @@ def _build_surge_rule_lines(cfg, final_line):
 
 def build_shadowrocket_conf(cfg):
     parts = [
-        "# Shadowrocket 一劳永逸极简自动进化配置",
+        "# Shadowrocket 一劳永逸极简自动进化配置（0 DNS 泄露加固版）",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
-        "# 说明：本文件可托管于私有仓库并通过本地导入一次到小火箭；内部 RULE-SET/DOMAIN-SET 均直连公共上游 CDN，每日自动进化。",
+        "# 说明：全部 IP 规则已显式内联 no-resolve，所有远程列表均为纯域名无隐藏 IP 规则，彻底杜绝未知域名触发本地 DNS 泄露。",
         "",
         "[General]",
         "bypass-system = true",
@@ -866,13 +991,13 @@ def build_shadowrocket_conf(cfg):
 
 def build_surge_loon_snippet(cfg):
     parts = [
-        "# Surge / Loon 通用 [Rule] 规则段（直接替换或粘贴进你的 Surge / Loon 配置 [Rule] 区）",
+        "# Surge / Loon 通用 [Rule] 规则段（0 DNS 泄露加固版，直接替换或粘贴进你的 [Rule] 区）",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
-        "# 说明：请确保你的主策略组命名为 PROXY（或批量替换下方 PROXY 为你的主策略组名）。",
-        "# 建议在 Surge [General] 中保留：dns-server = https://223.5.5.5/dns-query, https://doh.pub/dns-query",
+        "# 说明：请确保主策略组名为 PROXY；所有 IP 规则均已显式带 no-resolve，避免触发本地 DNS 泄露。",
+        "# 建议在 [General] 中关闭 IPv6 并使用加密 DoH：dns-server = https://223.5.5.5/dns-query, https://doh.pub/dns-query",
         "",
     ]
-    parts.extend(_build_surge_rule_lines(cfg, "FINAL,PROXY,dns-failed"))
+    parts.extend(_build_surge_rule_lines(cfg, "FINAL,PROXY"))
     parts.append("")
     return "\n".join(parts)
 
@@ -890,10 +1015,12 @@ def main():
     write_output("clash-verge/Script.js", build_clash_verge_script(cfg))
     write_output("mihomo/override.yaml", build_mihomo_override_yaml(cfg))
     write_output("v2rayn/routing.json", build_v2rayn_routing(cfg))
-    write_output("sing-box/route.json", build_singbox_route(cfg))
+    write_output("v2rayn/dns-xray.json", build_v2rayn_dns_xray(cfg))
+    write_output("v2rayn/dns-singbox.json", build_v2rayn_dns_singbox(cfg))
+    write_output("sing-box/route.json", build_singbox_full_dns_route(cfg))
     write_output("shadowrocket/rules.conf", build_shadowrocket_conf(cfg))
     write_output("surge-loon/rules-snippet.conf", build_surge_loon_snippet(cfg))
-    print("All 6 client outputs built successfully.")
+    print("All 8 client outputs (6 ecosystems) built successfully.")
 
 
 if __name__ == "__main__":

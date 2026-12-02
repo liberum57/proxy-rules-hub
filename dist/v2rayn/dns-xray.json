@@ -1,0 +1,38 @@
+{
+  "queryStrategy": "UseIPv4",
+  "servers": [
+    {
+      "address": "https://223.5.5.5/dns-query",
+      "domains": [
+        "geosite:private",
+        "geosite:category-games@cn",
+        "geosite:microsoft@cn",
+        "geosite:apple@cn",
+        "domain:msftconnecttest.com",
+        "domain:msftncsi.com",
+        "domain:nexusedgeio.com"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "https://1.1.1.1/dns-query",
+      "domains": [
+        "geosite:category-ai-!cn",
+        "geosite:gfw",
+        "geosite:geolocation-!cn",
+        "domain:ms"
+      ]
+    },
+    {
+      "address": "https://223.5.5.5/dns-query",
+      "domains": [
+        "geosite:cn"
+      ],
+      "expectIPs": [
+        "geoip:cn"
+      ]
+    },
+    "https://1.1.1.1/dns-query",
+    "https://8.8.8.8/dns-query"
+  ]
+}

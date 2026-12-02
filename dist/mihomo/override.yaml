@@ -119,7 +119,7 @@ rules:
   - GEOSITE,gfw,PROXY
   - GEOSITE,geolocation-!cn,PROXY
   - DOMAIN-SUFFIX,ms,PROXY
-  # [5] 国内域名 & 国内 IP 直连
+  # [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）
   - GEOSITE,cn,DIRECT
   - GEOIP,CN,DIRECT
   # [6] 其余未知海外流量 QUIC 拦截 + 最终兜底代理

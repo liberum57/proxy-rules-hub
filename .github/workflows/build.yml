@@ -28,12 +28,36 @@ jobs:
       - name: Build all client configs
         run: python3 scripts/build.py
 
-      - name: Validate JSON, YAML & JS syntax
+      - name: Validate JSON, YAML, JS & Anti-DNS-Leak invariants
         run: |
           python3 -m json.tool dist/v2rayn/routing.json > /dev/null
+          python3 -m json.tool dist/v2rayn/dns-xray.json > /dev/null
+          python3 -m json.tool dist/v2rayn/dns-singbox.json > /dev/null
           python3 -m json.tool dist/sing-box/route.json > /dev/null
           node --check dist/clash-verge/Script.js
           ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
+          python3 - <<'EOF'
+          import json
+          # Verify Shadowrocket & Surge/Loon have ZERO IP/GEOIP rules without no-resolve
+          for path in ["dist/shadowrocket/rules.conf", "dist/surge-loon/rules-snippet.conf"]:
+              for i, line in enumerate(open(path, encoding="utf-8"), 1):
+                  s = line.strip()
+                  if s.startswith(("IP-CIDR,", "IP-CIDR6,", "GEOIP,")):
+                      assert s.endswith(",no-resolve"), f"Missing no-resolve at {path}:{i}: {s}"
+                  assert "geoip/classical/private.list" not in s, f"Unprotected remote geoip list in {path}:{i}"
+          # Verify sing-box has both dns (remote final) and route with matching rule_set tags
+          sb = json.load(open("dist/sing-box/route.json", encoding="utf-8"))
+          assert sb["dns"]["final"] == "dns-remote"
+          assert sb["dns"]["strategy"] == "ipv4_only"
+          declared = {x["tag"] for x in sb["route"]["rule_set"]}
+          for section in (sb["dns"]["rules"], sb["route"]["rules"]):
+              for r in section:
+                  rs = r.get("rule_set")
+                  if isinstance(rs, str): assert rs in declared, f"Undeclared tag {rs}"
+                  elif isinstance(rs, list):
+                      for t in rs: assert t in declared, f"Undeclared tag {t}"
+          print("All anti-DNS-leak & schema invariants PASSED!")
+          EOF
 
       - name: Commit updated dist/ if changed
         run: |

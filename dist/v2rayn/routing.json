@@ -73,7 +73,7 @@
       "geoip:cn"
     ],
     "enabled": true,
-    "remarks": "7. 国内 IP 直连"
+    "remarks": "7. 国内 IP 直连（配合 dns-xray.json 或 domainStrategy=AsIs 均 0 泄露）"
   },
   {
     "type": "field",

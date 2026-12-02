@@ -295,8 +295,9 @@ function main(config, profileName) {
     "nameserver-policy": nameserverPolicy,
   };
 
-  // 清理机场自带的冗余 rule-providers，避免启动时拉取无用外部列表
+  // 清理机场自带的冗余 rule-providers 与陈旧静态 hosts
   delete config["rule-providers"];
+  delete config["hosts"];
 
   // 7. 极简全自动进化分流规则
   config["rules"] = [
@@ -322,7 +323,7 @@ function main(config, profileName) {
     "GEOSITE,geolocation-!cn,PROXY",
     "DOMAIN-SUFFIX,ms,PROXY",
 
-    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC）
+    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC；未收录域名由 #PROXY DNS 解析，0 泄露）
     "GEOSITE,cn,DIRECT",
     "GEOIP,CN,DIRECT",
 

@@ -1,0 +1,58 @@
+{
+  "servers": [
+    {
+      "tag": "dns-remote",
+      "type": "https",
+      "server": "1.1.1.1",
+      "server_port": 443,
+      "detour": "proxy"
+    },
+    {
+      "tag": "dns-direct",
+      "type": "https",
+      "server": "223.5.5.5",
+      "server_port": 443,
+      "detour": "direct"
+    }
+  ],
+  "rules": [
+    {
+      "rule_set": [
+        "geosite-private",
+        "geosite-category-games-cn",
+        "geosite-microsoft-cn",
+        "geosite-apple-cn"
+      ],
+      "server": "dns-direct"
+    },
+    {
+      "domain_suffix": [
+        "msftconnecttest.com",
+        "msftncsi.com",
+        "nexusedgeio.com"
+      ],
+      "server": "dns-direct"
+    },
+    {
+      "rule_set": [
+        "geosite-category-ai-!cn",
+        "geosite-gfw",
+        "geosite-geolocation-!cn"
+      ],
+      "server": "dns-remote"
+    },
+    {
+      "domain_suffix": [
+        "ms"
+      ],
+      "server": "dns-remote"
+    },
+    {
+      "rule_set": "geosite-cn",
+      "server": "dns-direct"
+    }
+  ],
+  "final": "dns-remote",
+  "strategy": "ipv4_only",
+  "independent_cache": true
+}
