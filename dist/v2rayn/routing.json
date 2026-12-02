@@ -1,0 +1,93 @@
+[
+  {
+    "type": "field",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:private"
+    ],
+    "enabled": true,
+    "remarks": "1. 局域网与私有域名直连"
+  },
+  {
+    "type": "field",
+    "outboundTag": "direct",
+    "ip": [
+      "geoip:private"
+    ],
+    "enabled": true,
+    "remarks": "2. 局域网与私有 IP 直连"
+  },
+  {
+    "type": "field",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:category-games@cn",
+      "geosite:microsoft@cn",
+      "geosite:apple@cn",
+      "domain:msftconnecttest.com",
+      "domain:msftncsi.com",
+      "domain:nexusedgeio.com"
+    ],
+    "enabled": true,
+    "remarks": "3. 微软/苹果/Steam 国内 CDN 与自定义直连"
+  },
+  {
+    "type": "field",
+    "outboundTag": "block",
+    "network": "udp",
+    "port": "443",
+    "domain": [
+      "geosite:category-ai-!cn",
+      "geosite:gfw",
+      "geosite:geolocation-!cn",
+      "domain:ms"
+    ],
+    "enabled": true,
+    "remarks": "4. 拦截海外 QUIC (UDP 443) 回退 TCP（保留国内 QUIC）"
+  },
+  {
+    "type": "field",
+    "outboundTag": "proxy",
+    "domain": [
+      "geosite:category-ai-!cn",
+      "geosite:gfw",
+      "geosite:geolocation-!cn",
+      "domain:ms"
+    ],
+    "enabled": true,
+    "remarks": "5. 海外 AI / GFW / 非中国域名 / .ms 优先走代理（位于 cn 之前）"
+  },
+  {
+    "type": "field",
+    "outboundTag": "direct",
+    "domain": [
+      "geosite:cn"
+    ],
+    "enabled": true,
+    "remarks": "6. 国内域名直连"
+  },
+  {
+    "type": "field",
+    "outboundTag": "direct",
+    "ip": [
+      "geoip:cn"
+    ],
+    "enabled": true,
+    "remarks": "7. 国内 IP 直连"
+  },
+  {
+    "type": "field",
+    "outboundTag": "block",
+    "network": "udp",
+    "port": "443",
+    "enabled": true,
+    "remarks": "8. 拦截剩余未知海外流量 QUIC (UDP 443)"
+  },
+  {
+    "type": "field",
+    "outboundTag": "proxy",
+    "port": "0-65535",
+    "enabled": true,
+    "remarks": "9. 最终兜底全部走代理（零漏网）"
+  }
+]

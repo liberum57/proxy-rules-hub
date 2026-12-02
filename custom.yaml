@@ -1,0 +1,23 @@
+# ============================================================
+# proxy-rules-hub —— 唯一需要手动编辑的自定义规则源
+# 修改后本地运行 `python scripts/build.py` 或直接推到 GitHub，
+# GitHub Actions 会自动同步生成三端最新文件到 dist/ 目录：
+#   - dist/clash-verge/Script.js
+#   - dist/v2rayn/routing.json
+#   - dist/shadowrocket/rules.conf
+#
+# ⚠️ 安全提示：此仓库仅存放纯分流规则，切勿写入任何节点密码、UUID 或机场订阅链接！
+# ============================================================
+
+# 强制直连的域名后缀（补充上游数据库未收录的纯国内/系统探测域名）
+direct_domains:
+  - msftconnecttest.com
+  - msftncsi.com
+  - nexusedgeio.com
+
+# 强制走代理的域名后缀（优先级高于国内规则，ms 用于根治 geosite:cn 的裸 ms 漏洞）
+proxy_domains:
+  - ms
+
+# 强制屏蔽的域名后缀（如有需要拦截的域名可填在此处）
+reject_domains: []
