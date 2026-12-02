@@ -182,7 +182,7 @@ const INFO_NODE_REGEX =
 // OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中，兼容中英文大小写节点名且零误伤）
 const AI_BLOCKED_REGION_STRICT =
   /香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKT|HKBN|MO|RU|CN)(?:[^A-Za-z]|$)/;
-const AI_BLOCKED_REGION_EN = /hong\s*kong|macau|macao|russia/i;
+const AI_BLOCKED_REGION_EN = /hong\\s*kong|macau|macao|russia/i;
 
 function isAiBlockedRegion(name) {{
   return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
