@@ -11,25 +11,58 @@
       "tag": "dns-direct",
       "type": "https",
       "server": "223.5.5.5",
-      "server_port": 443,
-      "detour": "direct"
+      "server_port": 443
+    },
+    {
+      "tag": "dns-local",
+      "type": "local"
     }
   ],
   "rules": [
     {
+      "query_type": [
+        "HTTPS",
+        "SVCB"
+      ],
+      "action": "predefined",
+      "rcode": "NOERROR"
+    },
+    {
       "rule_set": [
-        "geosite-private",
-        "geosite-category-games@cn",
-        "geosite-microsoft@cn",
-        "geosite-apple@cn"
+        "geosite-private"
+      ],
+      "server": "dns-local"
+    },
+    {
+      "domain_suffix": [
+        "captive.apple.com",
+        "connectivitycheck.platform.hicloud.com",
+        "msftconnecttest.com",
+        "msftncsi.com"
+      ],
+      "server": "dns-local"
+    },
+    {
+      "domain_suffix": [
+        "ms",
+        "steamusercontent.com",
+        "guzzoni.apple.com",
+        "configuration.ls.apple.com",
+        "webpubsub.azure.com"
+      ],
+      "server": "dns-remote"
+    },
+    {
+      "domain_suffix": [
+        "nexusedgeio.com"
       ],
       "server": "dns-direct"
     },
     {
-      "domain_suffix": [
-        "msftconnecttest.com",
-        "msftncsi.com",
-        "nexusedgeio.com"
+      "rule_set": [
+        "geosite-category-games@cn",
+        "geosite-microsoft@cn",
+        "geosite-apple@cn"
       ],
       "server": "dns-direct"
     },
@@ -42,17 +75,10 @@
       "server": "dns-remote"
     },
     {
-      "domain_suffix": [
-        "ms"
-      ],
-      "server": "dns-remote"
-    },
-    {
       "rule_set": "geosite-cn",
       "server": "dns-direct"
     }
   ],
   "final": "dns-remote",
-  "strategy": "ipv4_only",
-  "independent_cache": true
+  "strategy": "ipv4_only"
 }

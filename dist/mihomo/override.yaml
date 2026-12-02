@@ -1,12 +1,13 @@
-# Mihomo / OpenClash / Clash Meta for Android (CMFA) / Stash 纯 YAML 规则覆写模板
+# Mihomo / OpenClash (Meta) / Clash Meta for Android (CMFA) 纯 YAML 规则覆写模板
 # 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml
-# 前置要求：你的主代理策略组名称需为 PROXY（如原订阅为其他名称，请将下方 PROXY 替换为对应组名）
+# 注意：本文件面向 Go Mihomo 内核（不适用于闭源 Stash）；主代理策略组名称严格区分大小写，需为 PROXY。
+# 若原机场订阅含私有节点解析 DNS，请将机场原配置中的 proxy-server-nameserver-policy 合并保留。
 
 mode: rule
-ipv6: false
+ipv6: true
 unified-delay: true
 tcp-concurrent: true
-find-process-mode: always
+find-process-mode: strict
 keep-alive-idle: 60
 keep-alive-interval: 15
 geodata-mode: true
@@ -34,9 +35,10 @@ sniffer:
     QUIC:
       ports: [443, 8443]
   skip-domain:
-    - "Mijia Cloud"
+    - "+.io.mi.com"
     - "dlg.io.mi.com"
     - "+.push.apple.com"
+    - "ssh.github.com"
 
 dns:
   enable: true
@@ -64,12 +66,15 @@ dns:
     - "+.stun.*.*.*.*"
     - "localhost.ptlogin2.qq.com"
     - "localhost.sec.qq.com"
+    - "localhost.weixin.qq.com"
     - "localhost.work.weixin.qq.com"
     - "+.srv.nintendo.net"
     - "+.stun.playstation.net"
     - "xbox.*.microsoft.com"
     - "xnotify.xboxlive.com"
     - "+.mcdn.bilivideo.cn"
+    - "+.captive.apple.com"
+    - "+.connectivitycheck.platform.hicloud.com"
     - "+.msftconnecttest.com"
     - "+.msftncsi.com"
     - "+.nexusedgeio.com"
@@ -87,16 +92,20 @@ dns:
     - "https://1.1.1.1/dns-query#PROXY"
     - "https://8.8.8.8/dns-query#PROXY"
   nameserver-policy:
-    "geosite:private,category-games@cn,microsoft@cn,apple@cn":
+    "geosite:private":
+      - system
+    "+.captive.apple.com,+.connectivitycheck.platform.hicloud.com,+.msftconnecttest.com,+.msftncsi.com":
+      - system
+    "+.ms,+.steamusercontent.com,+.guzzoni.apple.com,+.configuration.ls.apple.com,+.webpubsub.azure.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.nexusedgeio.com":
       - "https://223.5.5.5/dns-query#DIRECT"
       - "https://1.12.12.12/dns-query#DIRECT"
-    "+.msftconnecttest.com,+.msftncsi.com,+.nexusedgeio.com":
+    "geosite:category-games@cn,microsoft@cn,apple@cn":
       - "https://223.5.5.5/dns-query#DIRECT"
       - "https://1.12.12.12/dns-query#DIRECT"
     "geosite:category-ai-!cn,gfw,geolocation-!cn":
-      - "https://1.1.1.1/dns-query#PROXY"
-      - "https://8.8.8.8/dns-query#PROXY"
-    "+.ms":
       - "https://1.1.1.1/dns-query#PROXY"
       - "https://8.8.8.8/dns-query#PROXY"
     "geosite:cn":
@@ -104,23 +113,30 @@ dns:
       - "https://1.12.12.12/dns-query#DIRECT"
 
 rules:
-  # [1] 局域网与私有地址直连
+  # [1] 局域网与私有地址直连 + 公网 IPv6 闭环拦截
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
-  # [2] 微软 / 苹果 / Steam 国内 CDN 直连
-  - GEOSITE,category-games@cn,DIRECT
-  - GEOSITE,microsoft@cn,DIRECT
-  - GEOSITE,apple@cn,DIRECT
-  # [3] 自定义直连补充（来自 custom.yaml）
+  - IP-CIDR6,::/0,REJECT,no-resolve
+  # [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn）
+  - DOMAIN-SUFFIX,ms,PROXY
+  - DOMAIN-SUFFIX,steamusercontent.com,PROXY
+  - DOMAIN-SUFFIX,guzzoni.apple.com,PROXY
+  - DOMAIN-SUFFIX,configuration.ls.apple.com,PROXY
+  - DOMAIN-SUFFIX,webpubsub.azure.com,PROXY
+  - DOMAIN-SUFFIX,captive.apple.com,DIRECT
+  - DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,DIRECT
   - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
   - DOMAIN-SUFFIX,msftncsi.com,DIRECT
   - DOMAIN-SUFFIX,nexusedgeio.com,DIRECT
-  # [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（先精准拦截海外 QUIC）
-  - "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn),(DOMAIN-SUFFIX,ms)))),REJECT"
+  # [3] 微软 / 苹果 / Steam 国内 CDN 直连
+  - GEOSITE,category-games@cn,DIRECT
+  - GEOSITE,microsoft@cn,DIRECT
+  - GEOSITE,apple@cn,DIRECT
+  # [4] 海外 AI / GFW / 非中国域名优先（先精准拦截海外 QUIC）
+  - "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT"
   - GEOSITE,category-ai-!cn,PROXY
   - GEOSITE,gfw,PROXY
   - GEOSITE,geolocation-!cn,PROXY
-  - DOMAIN-SUFFIX,ms,PROXY
   # [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）
   - GEOSITE,cn,DIRECT
   - GEOIP,CN,DIRECT

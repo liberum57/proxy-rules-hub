@@ -1,4 +1,4 @@
-name: Build Multi-Client Proxy Rules
+name: Build & Audit Multi-Client Proxy Rules
 
 on:
   push:
@@ -8,6 +8,12 @@ on:
       - "custom.yaml"
       - "scripts/build.py"
       - ".github/workflows/build.yml"
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # 每周一北京时间 10:00 自动巡检上游规则链接存活性与纯域名不变式
+    - cron: "0 2 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -25,10 +31,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build all client configs
-        run: python3 scripts/build.py
+      - name: Build all client configs (zero warnings)
+        run: python3 -W error scripts/build.py
 
-      - name: Validate JSON, YAML, JS & Anti-DNS-Leak invariants
+      - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Gates
         run: |
           python3 -m json.tool dist/v2rayn/routing.json > /dev/null
           python3 -m json.tool dist/v2rayn/dns-xray.json > /dev/null
@@ -37,18 +43,24 @@ jobs:
           node --check dist/clash-verge/Script.js
           ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
           python3 - <<'EOF'
-          import json
-          # Verify Shadowrocket & Surge/Loon have ZERO IP/GEOIP rules without no-resolve
-          for path in ["dist/shadowrocket/rules.conf", "dist/surge-loon/rules-snippet.conf"]:
-              for i, line in enumerate(open(path, encoding="utf-8"), 1):
-                  s = line.strip()
-                  if s.startswith(("IP-CIDR,", "IP-CIDR6,", "GEOIP,")):
-                      assert s.endswith(",no-resolve"), f"Missing no-resolve at {path}:{i}: {s}"
-                  assert "geoip/classical/private.list" not in s, f"Unprotected remote geoip list in {path}:{i}"
-          # Verify sing-box has both dns (remote final) and route with matching rule_set tags
+          import json, os
+
+          # 1. Pure-IP DoH across all dist files (zero doh.pub hostname bootstrap)
+          for root, _, files in os.walk("dist"):
+              for fn in files:
+                  txt = open(os.path.join(root, fn), encoding="utf-8").read()
+                  assert "doh.pub" not in txt, f"Hostname DoH doh.pub found in {fn}"
+
+          # 2. sing-box P0 gates: NO detour: "direct", NO deprecated independent_cache/download_detour
+          for p in ("dist/sing-box/route.json", "dist/v2rayn/dns-singbox.json"):
+              raw = open(p, encoding="utf-8").read()
+              assert '"detour": "direct"' not in raw, f"Fatal detour:direct in {p}"
+              assert '"independent_cache"' not in raw, f"Deprecated independent_cache in {p}"
+              assert '"download_detour"' not in raw, f"Deprecated download_detour in {p}"
           sb = json.load(open("dist/sing-box/route.json", encoding="utf-8"))
           assert sb["dns"]["final"] == "dns-remote"
           assert sb["dns"]["strategy"] == "ipv4_only"
+          assert sb["dns"]["rules"][0]["action"] == "predefined"
           declared = {x["tag"] for x in sb["route"]["rule_set"]}
           for section in (sb["dns"]["rules"], sb["route"]["rules"]):
               for r in section:
@@ -56,10 +68,94 @@ jobs:
                   if isinstance(rs, str): assert rs in declared, f"Undeclared tag {rs}"
                   elif isinstance(rs, list):
                       for t in rs: assert t in declared, f"Undeclared tag {t}"
-          print("All anti-DNS-leak & schema invariants PASSED!")
+
+          # 3. v2rayN P0 gates: NO port 0-65535 catch-all, strict Xray DNS anti-leak fields
+          v2r = json.load(open("dist/v2rayn/routing.json", encoding="utf-8"))
+          for r in v2r:
+              assert r.get("port") != "0-65535", "port 0-65535 breaks geoip:cn!"
+              assert not ("domain" in r and "ip" in r), "Mixed domain+ip AND trap!"
+          v2x = json.load(open("dist/v2rayn/dns-xray.json", encoding="utf-8"))
+          assert v2x.get("disableFallbackIfMatch") is False, "Must be False so geosite:cn expectedIPs can fall back to 1.1.1.1/8.8.8.8"
+          assert v2x.get("queryStrategy") == "UseIPv4"
+          dict_servers = [s for s in v2x["servers"] if isinstance(s, dict)]
+          str_servers = [s for s in v2x["servers"] if isinstance(s, str)]
+          assert str_servers == ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
+          for s in dict_servers:
+              assert s.get("skipFallback") is True, f"Missing skipFallback in {s}"
+          # Private, final overseas (8.8.8.8), and @cn must terminate with finalQuery=True; geosite:cn keeps fallback open
+          assert dict_servers[0].get("finalQuery") is True
+          assert dict_servers[2].get("finalQuery") is True
+          assert dict_servers[3].get("finalQuery") is True
+          assert dict_servers[4].get("expectedIPs") == ["geoip:cn"] and not dict_servers[4].get("finalQuery")
+
+          # 4. Clash Verge Script.js & Mihomo override.yaml P0 gates
+          js = open("dist/clash-verge/Script.js", encoding="utf-8").read()
+          assert "proxy-server-nameserver-policy" in js
+          assert "exclude-filter" in js
+          assert "policyKeyMatchesProxyServer" in js
+          assert "(?-i:" in js
+          # Mihomo splits comma-separated geosite: keys as geosite tags; never mix geosite: with +. domain wildcards
+          for mp in ("dist/clash-verge/Script.js", "dist/mihomo/override.yaml"):
+              mtxt = open(mp, encoding="utf-8").read()
+              assert "geosite:private,+." not in mtxt, f"Mixed geosite and +. wildcard in {mp}"
+
+          # 5. Shadowrocket / Surge / Loon P0 gates
+          sr = open("dist/shadowrocket/rules.conf", encoding="utf-8").read()
+          assert "hijack-dns = *:53" in sr
+          assert "https://1.1.1.1/dns-query#proxy" in sr
+          assert "ipv6 = true" in sr
+          assert "IP-CIDR6,::/0,REJECT,no-resolve" in sr
+          sg = open("dist/surge/rules-snippet.conf", encoding="utf-8").read()
+          assert "FINAL,PROXY,dns-failed" in sg
+          assert "REJECT-NO-DROP" in sg
+          ln = open("dist/loon/rules-snippet.conf", encoding="utf-8").read()
+          assert "[Remote Rule]" in ln
+          assert not any(l.strip().startswith("DOMAIN-SET,") for l in ln.splitlines())
+          for path in ("dist/shadowrocket/rules.conf", "dist/surge/rules-snippet.conf", "dist/loon/rules-snippet.conf"):
+              for i, line in enumerate(open(path, encoding="utf-8"), 1):
+                  s = line.strip()
+                  if s.startswith(("IP-CIDR,", "IP-CIDR6,", "GEOIP,")):
+                      assert s.endswith(",no-resolve"), f"Missing no-resolve at {path}:{i}: {s}"
+                  assert "geoip/classical/private.list" not in s, f"Unprotected remote geoip list in {path}:{i}"
+          print("All P0 anti-leak & schema regression gates PASSED!")
+          EOF
+
+      - name: Weekly upstream URL health & pure-domain check
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          python3 - <<'EOF'
+          import re, urllib.request
+          apple_urls = set()
+          srs_urls = set()
+          for p in ("dist/shadowrocket/rules.conf", "dist/surge/rules-snippet.conf", "dist/loon/rules-snippet.conf"):
+              txt = open(p, encoding="utf-8").read()
+              for u in re.findall(r"https://[^\s,\"']+", txt):
+                  if "dns-query" not in u:
+                      apple_urls.add(u)
+          for u in re.findall(r"https://[^\s,\"']+", open("dist/sing-box/route.json", encoding="utf-8").read()):
+              if "dns-query" not in u:
+                  srs_urls.add(u)
+          for u in sorted(apple_urls):
+              req = urllib.request.Request(u, headers={"User-Agent": "curl/8.0"})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  assert r.status == 200, f"HTTP {r.status} for {u}"
+                  body = r.read().decode("utf-8", "ignore")
+              for line in body.splitlines():
+                  s = line.strip()
+                  if not s or s.startswith("#"):
+                      continue
+                  assert not s.startswith(("DOMAIN-REGEX,", "IP-CIDR,", "IP-CIDR6,", "IP-ASN,", "GEOIP,")), (
+                      f"Forbidden rule type in {u}: {s}"
+                  )
+          for u in sorted(srs_urls):
+              req = urllib.request.Request(u, headers={"User-Agent": "curl/8.0"}, method="HEAD")
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  assert r.status == 200, f"HTTP {r.status} for {u}"
+          print(f"Verified {len(apple_urls)} pure-domain rule lists + {len(srs_urls)} .srs binaries: all HTTP 200 & clean!")
           EOF
 
       - name: Commit updated dist/ if changed
+        if: github.event_name == 'push'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

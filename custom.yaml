@@ -1,23 +1,36 @@
 # ============================================================
 # proxy-rules-hub —— 唯一需要手动编辑的自定义规则源
 # 修改后本地运行 `python scripts/build.py` 或直接推到 GitHub，
-# GitHub Actions 会自动同步生成三端最新文件到 dist/ 目录：
-#   - dist/clash-verge/Script.js
-#   - dist/v2rayn/routing.json
-#   - dist/shadowrocket/rules.conf
+# GitHub Actions 会自动同步生成 7 大生态、9 份最新产物到 dist/ 目录：
+#   - dist/clash-verge/Script.js         (Clash Verge Rev / Mihomo Party / FlClash)
+#   - dist/mihomo/override.yaml          (OpenClash Meta / CMFA / 任意 Mihomo 内核)
+#   - dist/v2rayn/routing.json           (v2rayN / v2rayNG 路由)
+#   - dist/v2rayn/dns-xray.json          (v2rayN Xray 0 泄露 DNS)
+#   - dist/v2rayn/dns-singbox.json       (v2rayN sing-box 0 泄露 DNS)
+#   - dist/sing-box/route.json           (sing-box 1.12+ 完整 0 泄露 dns + route)
+#   - dist/shadowrocket/rules.conf       (Shadowrocket iOS 0 泄露完整配置)
+#   - dist/surge/rules-snippet.conf      (Surge [Rule] 规则段)
+#   - dist/loon/rules-snippet.conf       (Loon [Rule] + [Remote Rule] 规则段)
 #
+# 优先级：custom.yaml (reject > proxy > direct) 高于 @cn 与所有上游规则！
 # ⚠️ 安全提示：此仓库仅存放纯分流规则，切勿写入任何节点密码、UUID 或机场订阅链接！
 # ============================================================
 
-# 强制直连的域名后缀（补充上游数据库未收录的纯国内/系统探测域名）
+# 强制直连的域名后缀（局域网/Captive 联网探测/国内小众 PCDN）
 direct_domains:
+  - captive.apple.com
+  - connectivitycheck.platform.hicloud.com
   - msftconnecttest.com
   - msftncsi.com
   - nexusedgeio.com
 
-# 强制走代理的域名后缀（优先级高于国内规则，ms 用于根治 geosite:cn 的裸 ms 漏洞）
+# 强制走代理的域名后缀（优先级高于 @cn 与 geosite:cn，可覆盖上游误伤且不进入 UDP 443 误杀黑名单）
 proxy_domains:
   - ms
+  - steamusercontent.com
+  - guzzoni.apple.com
+  - configuration.ls.apple.com
+  - webpubsub.azure.com
 
 # 强制屏蔽的域名后缀（如有需要拦截的域名可填在此处）
 reject_domains: []

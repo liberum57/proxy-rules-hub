@@ -1,18 +1,23 @@
-// Clash Verge Rev 全局扩展脚本（一劳永逸 · 极简零漏 · 自动进化 · 全节点自适应）
+// Clash Verge Rev / Mihomo Party / FlClash 全局扩展脚本（一劳永逸 · 0 DNS 泄露 · 自动进化 · 全节点自适应）
 // 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml
-// 兼容：单节点自建 VPS / 多节点自建 VPS（如 hy2+reality）/ 大型多地区机场订阅（自动过滤信息节点 + 自动隔离 AI 避开港俄）
+// 兼容：单节点 VPS / 多节点 VPS（如 hy2+reality）/ 多地区机场 / proxy-providers 订阅
 
-const INFO_NODE_REGEX =
-  /剩余|流量|到期|过期|套餐|官网|网址|重置|更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic|reset/i;
+const INFO_NODE_PATTERN =
+  "剩余|流量|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
+const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中，兼容中英文大小写节点名且零误伤）
-const AI_BLOCKED_REGION_STRICT =
-  /香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKT|HKBN|MO|RU|CN)(?:[^A-Za-z]|$)/;
-const AI_BLOCKED_REGION_EN = /hong\s*kong|macau|macao|russia/i;
+// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜，含 IATA 三字码与英文全称）
+const AI_BLOCKED_STRICT_PATTERN =
+  "香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKG|HKT|HKBN|MO|MFM|RU|MOW|SVO|LED|CN|PEK|SHA|CAN|SZX|CTU|BY|IR|KP)(?:[^A-Za-z]|$)";
+const AI_BLOCKED_EN_PATTERN =
+  "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran";
+const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
+const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
 
-function isAiBlockedRegion(name) {
-  return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
-}
+// 给 proxy-providers 策略组使用的 Mihomo Go RE2 exclude-filter（使用 (?-i:...) 严格限定二/三字码仅匹配大写，防止误杀 "by" 等小写英文词）
+const PROVIDER_INFO_EXCLUDE = "(?i:" + INFO_NODE_PATTERN + ")";
+const PROVIDER_AI_EXCLUDE =
+  "(?i:" + INFO_NODE_PATTERN + "|" + AI_BLOCKED_EN_PATTERN + ")|(?-i:" + AI_BLOCKED_STRICT_PATTERN + ")";
 
 const CN_DOH = [
   "https://223.5.5.5/dns-query#DIRECT",
@@ -25,6 +30,10 @@ const OVERSEAS_DOH = [
 ];
 
 const TEST_URL = "https://www.gstatic.com/generate_204";
+
+function isAiBlockedRegion(name) {
+  return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
+}
 
 function ensureDirectTag(server) {
   if (typeof server !== "string") return server;
@@ -44,6 +53,22 @@ function uniqueList(arr) {
     }
   }
   return out;
+}
+
+function policyKeyMatchesProxyServer(policyKey, serverHostList) {
+  if (!policyKey || /^(geosite|rule-set):/i.test(policyKey.trim())) return false;
+  const tokens = policyKey.split(",");
+  for (let i = 0; i < tokens.length; i++) {
+    const clean = tokens[i].trim().toLowerCase().replace(/^(\+\.|\*\.|\.)+/, "");
+    if (!clean) continue;
+    for (let j = 0; j < serverHostList.length; j++) {
+      const h = serverHostList[j];
+      if (h === clean || h.endsWith("." + clean)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function main(config, profileName) {
@@ -80,18 +105,19 @@ function main(config, profileName) {
     return config;
   }
 
-  // 2. 自适应构建极简策略组（1 节点 / 2+ 自建节点 / 多地区含港俄机场）
+  // 2. 自适应构建极简策略组（1 节点 / 2+ 自建节点 / 多地区含港俄机场 / proxy-providers 订阅）
   const proxyGroups = [];
-  const hasMultipleNodes = realProxyNames.length > 1 || providerNames.length > 0;
+  const hasProviders = providerNames.length > 0;
+  const hasMultipleNodes = realProxyNames.length > 1 || hasProviders;
 
-  // 检测是否同时包含「AI 封锁地区节点」与「AI 可用地区节点」
   const hasBlockedAiNode = realProxyNames.some(function (n) {
     return isAiBlockedRegion(n);
   });
   const aiSafeNames = realProxyNames.filter(function (n) {
     return !isAiBlockedRegion(n);
   });
-  const needDedicatedAiGroup = hasBlockedAiNode && aiSafeNames.length > 0;
+  // 含港俄节点的机场 或 proxy-providers 订阅，自动生成「AI 专用」组隔离封锁地区
+  const needDedicatedAiGroup = (hasBlockedAiNode && aiSafeNames.length > 0) || hasProviders;
   const aiRuleTarget = needDedicatedAiGroup ? "AI 专用" : "PROXY";
 
   // 主入口策略组：固定命名为 PROXY（与 DNS #PROXY 完全对齐，换任何节点永不失效）
@@ -112,21 +138,27 @@ function main(config, profileName) {
     type: "select",
     proxies: mainGroupProxies,
   };
-  if (providerNames.length > 0) {
+  if (hasProviders) {
     mainGroup.use = providerNames;
+    mainGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
   }
   proxyGroups.push(mainGroup);
 
-  // 多地区含港俄节点的机场：自动生成精简「AI 专用」组（排除港澳俄节点，默认固定非港俄节点防频繁跳 IP 风控）
+  // 多地区含港俄节点的机场 / proxy-providers：自动生成精简「AI 专用」组（排除封锁地区与假节点）
   if (needDedicatedAiGroup) {
-    proxyGroups.push({
+    const aiGroup = {
       name: "AI 专用",
       type: "select",
       proxies: aiSafeNames.concat(["PROXY"]),
-    });
+    };
+    if (hasProviders) {
+      aiGroup.use = providerNames;
+      aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
+    }
+    proxyGroups.push(aiGroup);
   }
 
-  // 多节点配置：自动生成故障转移（优先首选节点如 hy2，断流时秒切备用如 reality）+ 最低延迟测速
+  // 多节点配置：自动生成故障转移 + 最低延迟测速
   if (hasMultipleNodes) {
     const fallbackGroup = {
       name: "故障转移",
@@ -147,9 +179,11 @@ function main(config, profileName) {
       fallbackGroup.proxies = realProxyNames.slice();
       urlTestGroup.proxies = realProxyNames.slice();
     }
-    if (providerNames.length > 0) {
+    if (hasProviders) {
       fallbackGroup.use = providerNames;
+      fallbackGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
       urlTestGroup.use = providerNames;
+      urlTestGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
     }
     proxyGroups.push(fallbackGroup);
     proxyGroups.push(urlTestGroup);
@@ -158,11 +192,12 @@ function main(config, profileName) {
   config["proxy-groups"] = proxyGroups;
 
   // 3. 基础内核性能与 Geo 数据库「每日自动更新进化」
+  //    全局 ipv6: true 配合 dns.ipv6: false + tun.inet6-address + IP-CIDR6,::/0,REJECT 实现 TUN 内 IPv6 闭环黑洞，防双栈旁路泄露
   config["mode"] = "rule";
-  config["ipv6"] = false;
+  config["ipv6"] = true;
   config["unified-delay"] = true;
   config["tcp-concurrent"] = true;
-  config["find-process-mode"] = "always";
+  config["find-process-mode"] = "strict";
   config["keep-alive-idle"] = 60;
   config["keep-alive-interval"] = 15;
   config["geodata-mode"] = true;
@@ -179,7 +214,7 @@ function main(config, profileName) {
     "store-fake-ip": true,
   };
 
-  // 4. 域名嗅探（兜底直连 IP / 应用内置 DoH 场景，防止按 IP 误判）
+  // 4. 域名嗅探（兜底直连 IP / 应用内置 DoH 场景；跳过米家、Apple Push、Git SSH 443）
   config["sniffer"] = {
     enable: true,
     "force-dns-mapping": true,
@@ -190,34 +225,34 @@ function main(config, profileName) {
       TLS: { ports: [443, 8443] },
       QUIC: { ports: [443, 8443] },
     },
-    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.push.apple.com"],
+    "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   };
 
-  // 5. TUN 优化参数（保留 Clash Verge 界面上的 TUN 开关状态，不强行覆盖开关）
+  // 5. TUN 优化参数（含 IPv6 闭环接管 + Tailscale MagicDNS 100.100.100.100/32 放行；保留界面 TUN 开关状态）
   const origTun = config.tun && typeof config.tun === "object" ? config.tun : {};
   config["tun"] = {
     enable: typeof origTun.enable === "boolean" ? origTun.enable : true,
     stack: "mixed",
     device: "Mihomo",
+    "inet4-address": ["198.18.0.1/30"],
+    "inet6-address": ["fdfe:dcba:9876::1/126"],
     "auto-route": true,
     "auto-detect-interface": true,
     "strict-route": true,
     "endpoint-independent-nat": true,
+    "route-exclude-address": ["100.100.100.100/32"],
     "dns-hijack": ["any:53", "tcp://any:53"],
     mtu: 1500,
   };
 
-  // 6. 零泄漏 DNS 体系（自动兼容原订阅的自定义节点解析 DNS，如魔戒的 edgequery）
+  // 6. 零泄漏 DNS 体系（严格写入 proxy-server-nameserver-policy 兼容机场私有节点解析 + 按需保留节点专用 hosts）
   const origDns = config.dns && typeof config.dns === "object" ? config.dns : {};
   const origProxyDns = Array.isArray(origDns["proxy-server-nameserver"])
     ? origDns["proxy-server-nameserver"].map(ensureDirectTag)
     : [];
   const mergedProxyServerDns = uniqueList(origProxyDns.concat(CN_DOH));
 
-  // 构建严格有序的 nameserver-policy（与 rules 优先级 100% 镜像对齐）
-  const nameserverPolicy = {};
-
-  // 6a. 仅保留原订阅针对「自身代理节点域名」的定制解析（如魔戒的 edgequery），防止机场脏规则污染正常域名
+  // 收集所有代理节点自身的 server 域名
   const proxyServerHosts = {};
   for (let i = 0; i < allProxies.length; i++) {
     if (allProxies[i] && typeof allProxies[i].server === "string") {
@@ -226,41 +261,67 @@ function main(config, profileName) {
   }
   const serverHostList = Object.keys(proxyServerHosts);
 
-  if (origDns["nameserver-policy"] && typeof origDns["nameserver-policy"] === "object") {
-    const origPolicy = origDns["nameserver-policy"];
-    const origKeys = Object.keys(origPolicy);
-    for (let i = 0; i < origKeys.length; i++) {
-      const k = origKeys[i];
-      if (/^(geosite|rule-set):/i.test(k.trim())) continue;
-      const kLower = k.toLowerCase();
-      const isForProxyServer = serverHostList.some(function (h) {
-        return kLower.indexOf(h) !== -1;
-      });
-      if (!isForProxyServer) continue;
-      const val = origPolicy[k];
+  // 6a. 提取原订阅针对「代理节点自身域名」的定制解析，并正确写入 proxy-server-nameserver-policy（支持通配后缀匹配）
+  const proxyServerPolicy = {};
+  const policySources = [
+    origDns["proxy-server-nameserver-policy"],
+    origDns["nameserver-policy"],
+  ];
+  for (let s = 0; s < policySources.length; s++) {
+    const src = policySources[s];
+    if (!src || typeof src !== "object") continue;
+    const keys = Object.keys(src);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!policyKeyMatchesProxyServer(k, serverHostList)) continue;
+      if (proxyServerPolicy[k]) continue;
+      const val = src[k];
       if (Array.isArray(val)) {
-        nameserverPolicy[k] = val.map(ensureDirectTag);
+        proxyServerPolicy[k] = val.map(ensureDirectTag);
       } else if (typeof val === "string") {
-        nameserverPolicy[k] = ensureDirectTag(val);
+        proxyServerPolicy[k] = ensureDirectTag(val);
       }
     }
   }
 
-  // 6b. 私有地址 + 海外大厂国内 CDN + 自定义直连补充 -> 国内加密 DoH (#DIRECT)
-  nameserverPolicy["geosite:private,category-games@cn,microsoft@cn,apple@cn"] = CN_DOH.slice();
-  nameserverPolicy["+.msftconnecttest.com,+.msftncsi.com,+.nexusedgeio.com"] = CN_DOH.slice();
+  // 6b. 仅保留原订阅 hosts 中命中代理节点 server 的条目（防止删掉机场内部未注册节点域名，同时清理脏静态 hosts）
+  const keptHosts = {};
+  let hasKeptHosts = false;
+  if (config.hosts && typeof config.hosts === "object") {
+    const hostKeys = Object.keys(config.hosts);
+    for (let i = 0; i < hostKeys.length; i++) {
+      const hk = hostKeys[i];
+      if (policyKeyMatchesProxyServer(hk, serverHostList)) {
+        keptHosts[hk] = config.hosts[hk];
+        hasKeptHosts = true;
+      }
+    }
+  }
+  if (hasKeptHosts) {
+    config["hosts"] = keptHosts;
+  } else {
+    delete config["hosts"];
+  }
 
-  // 6c. 海外 AI / GFW / 非中国域名 / 自定义代理 -> 严格走代理加密 DoH (#PROXY)，先于 geosite:cn
+  // 6c. 构建严格有序的 nameserver-policy（注意：Mihomo 中 geosite: 键不能与 +. 域名混在同一个逗号键里）
+  const nameserverPolicy = {};
+  // [1] 局域网 / Tailscale / Captive Wi-Fi 门户探测 -> 本地系统 DHCP DNS（仅此纯内网/门户集合，0 海外泄露）
+  nameserverPolicy["geosite:private"] = ["system"];
+  nameserverPolicy["+.captive.apple.com,+.connectivitycheck.platform.hicloud.com,+.msftconnecttest.com,+.msftncsi.com"] = ["system"];
+  // [2] 用户自定义代理域名 -> 代理加密 DoH (#PROXY)，高于 @cn
+  nameserverPolicy["+.ms,+.steamusercontent.com,+.guzzoni.apple.com,+.configuration.ls.apple.com,+.webpubsub.azure.com"] = OVERSEAS_DOH.slice();
+  // [2b] 用户自定义普通直连域名 + 海外大厂国内 CDN -> 国内纯 IP 加密 DoH (#DIRECT)
+  nameserverPolicy["+.nexusedgeio.com"] = CN_DOH.slice();
+  nameserverPolicy["geosite:category-games@cn,microsoft@cn,apple@cn"] = CN_DOH.slice();
+  // [4] 海外 AI / GFW / 非中国域名 -> 代理加密 DoH (#PROXY)，先于 geosite:cn
   nameserverPolicy["geosite:category-ai-!cn,gfw,geolocation-!cn"] = OVERSEAS_DOH.slice();
-  nameserverPolicy["+.ms"] = OVERSEAS_DOH.slice();
-
-  // 6d. 其余国内域名 -> 国内加密 DoH (#DIRECT)
+  // [5] 其余国内域名 -> 国内纯 IP 加密 DoH (#DIRECT)
   nameserverPolicy["geosite:cn"] = CN_DOH.slice();
 
-  config["dns"] = {
+  const dnsConfig = {
     enable: true,
     ipv6: false,
-    "use-hosts": false,
+    "use-hosts": hasKeptHosts,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
     "fake-ip-filter-mode": "blacklist",
@@ -283,12 +344,15 @@ function main(config, profileName) {
       "+.stun.*.*.*.*",
       "localhost.ptlogin2.qq.com",
       "localhost.sec.qq.com",
+      "localhost.weixin.qq.com",
       "localhost.work.weixin.qq.com",
       "+.srv.nintendo.net",
       "+.stun.playstation.net",
       "xbox.*.microsoft.com",
       "xnotify.xboxlive.com",
       "+.mcdn.bilivideo.cn",
+      "+.captive.apple.com",
+      "+.connectivitycheck.platform.hicloud.com",
       "+.msftconnecttest.com",
       "+.msftncsi.com",
       "+.nexusedgeio.com",
@@ -300,36 +364,46 @@ function main(config, profileName) {
     nameserver: OVERSEAS_DOH.slice(),
     "nameserver-policy": nameserverPolicy,
   };
+  if (Object.keys(proxyServerPolicy).length > 0) {
+    dnsConfig["proxy-server-nameserver-policy"] = proxyServerPolicy;
+  }
+  config["dns"] = dnsConfig;
 
-  // 清理机场自带的冗余 rule-providers 与陈旧静态 hosts
+  // 清理机场自带的冗余 rule-providers，避免启动时拉取无用外部列表
   delete config["rule-providers"];
-  delete config["hosts"];
 
   // 7. 极简全自动进化分流规则
   config["rules"] = [
-    // [1] 局域网与私有地址直连
+    // [1] 局域网与私有地址直连 + TUN 内部公网 IPv6 闭环拦截（防止双栈/5G 物理网卡 IPv6 旁路泄露）
     "GEOSITE,private,DIRECT",
     "GEOIP,private,DIRECT,no-resolve",
+    "IP-CIDR6,::/0,REJECT,no-resolve",
 
-    // [2] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 与更新下载直连（0 冲突，防偷跑流量）
-    "GEOSITE,category-games@cn,DIRECT",
-    "GEOSITE,microsoft@cn,DIRECT",
-    "GEOSITE,apple@cn,DIRECT",
-
-    // [3] 自定义直连补充（来自 custom.yaml）
+    // [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn 与上游，可精准覆盖误伤且不误杀企业 DTLS UDP 443）
+    "DOMAIN-SUFFIX,ms,PROXY",
+    "DOMAIN-SUFFIX,steamusercontent.com,PROXY",
+    "DOMAIN-SUFFIX,guzzoni.apple.com,PROXY",
+    "DOMAIN-SUFFIX,configuration.ls.apple.com,PROXY",
+    "DOMAIN-SUFFIX,webpubsub.azure.com,PROXY",
+    "DOMAIN-SUFFIX,captive.apple.com,DIRECT",
+    "DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,DIRECT",
     "DOMAIN-SUFFIX,msftconnecttest.com,DIRECT",
     "DOMAIN-SUFFIX,msftncsi.com,DIRECT",
     "DOMAIN-SUFFIX,nexusedgeio.com,DIRECT",
 
-    // [4] 海外 AI / GFW / 非中国域名 / 自定义代理优先（位于 cn 之前，根治重叠与 .ms 泄漏）
+    // [3] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 与更新下载直连（位于自定义规则之后，防误伤）
+    "GEOSITE,category-games@cn,DIRECT",
+    "GEOSITE,microsoft@cn,DIRECT",
+    "GEOSITE,apple@cn,DIRECT",
+
+    // [4] 海外 AI / GFW / 非中国域名优先（位于 cn 之前，根治 219 处重叠）
     //     先精准拦截上述海外流量的 QUIC (UDP 443)，强制回退 TCP/HTTP2，不误伤国内 QUIC
-    "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn),(DOMAIN-SUFFIX,ms)))),REJECT",
+    "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT",
     "GEOSITE,category-ai-!cn," + aiRuleTarget,
     "GEOSITE,gfw,PROXY",
     "GEOSITE,geolocation-!cn,PROXY",
-    "DOMAIN-SUFFIX,ms,PROXY",
 
-    // [5] 国内域名 & 国内 IP 直连（含未收录的国内小众站点与国内 QUIC；未收录域名由 #PROXY DNS 解析，0 泄露）
+    // [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）
     "GEOSITE,cn,DIRECT",
     "GEOIP,CN,DIRECT",
 
