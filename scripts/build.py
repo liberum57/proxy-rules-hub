@@ -245,13 +245,13 @@ function main(config, profileName) {{
     return !AI_BLOCKED_REGION_REGEX.test(n);
   }});
   const needDedicatedAiGroup = hasBlockedAiNode && aiSafeNames.length > 0;
-  const aiRuleTarget = needDedicatedAiGroup ? "🤖 AI 专用" : "PROXY";
+  const aiRuleTarget = needDedicatedAiGroup ? "AI 专用" : "PROXY";
 
   // 主入口策略组：固定命名为 PROXY（与 DNS #PROXY 完全对齐，换任何节点永不失效）
   const mainGroupProxies = [];
   if (hasMultipleNodes) {{
-    mainGroupProxies.push("⚡ 自动故障转移");
-    mainGroupProxies.push("🚀 最低延迟");
+    mainGroupProxies.push("故障转移");
+    mainGroupProxies.push("最低延迟");
   }}
   for (let i = 0; i < realProxyNames.length; i++) {{
     mainGroupProxies.push(realProxyNames[i]);
@@ -273,12 +273,12 @@ function main(config, profileName) {{
   // 多地区含港俄节点的机场：自动生成 AI 专用组，避免最低延迟选到香港导致 ChatGPT/Claude/Gemini/Muse 403
   if (needDedicatedAiGroup) {{
     proxyGroups.push({{
-      name: "🤖 AI 专用",
+      name: "AI 专用",
       type: "select",
-      proxies: ["🤖 AI 自动优选", "PROXY"].concat(aiSafeNames),
+      proxies: ["AI 自动优选", "PROXY"].concat(aiSafeNames),
     }});
     proxyGroups.push({{
-      name: "🤖 AI 自动优选",
+      name: "AI 自动优选",
       type: "url-test",
       url: TEST_URL,
       interval: 300,
@@ -291,14 +291,14 @@ function main(config, profileName) {{
   // 多节点配置：自动生成故障转移（优先首选节点如 hy2，断流时秒切备用如 reality）+ 最低延迟测速
   if (hasMultipleNodes) {{
     const fallbackGroup = {{
-      name: "⚡ 自动故障转移",
+      name: "故障转移",
       type: "fallback",
       url: TEST_URL,
       interval: 120,
       lazy: true,
     }};
     const urlTestGroup = {{
-      name: "🚀 最低延迟",
+      name: "最低延迟",
       type: "url-test",
       url: TEST_URL,
       interval: 300,

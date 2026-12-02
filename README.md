@@ -41,7 +41,7 @@ proxy-rules-hub/
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
 1. 复制 `dist/clash-verge/Script.js` 全部内容。
 2. 打开客户端 → **全局扩展脚本（Global Extend Script / 全局覆写脚本）** → 粘贴保存。
-3. 重新切换或刷新一次当前订阅即生效；以后换任何 VPS / 机场自动接管、自动过滤假节点、多地区含港俄机场自动生成 `🤖 AI 专用` 组。
+3. 重新切换或刷新一次当前订阅即生效；以后换任何 VPS / 机场自动接管、自动过滤假节点、多地区含港俄机场自动生成 `AI 专用` 组。
 
 ### 2. OpenClash / Clash Meta for Android (CMFA) / Stash（纯 YAML）
 1. 使用 `dist/mihomo/override.yaml` 作为覆写配置（或在合并配置时覆盖 `geodata-mode`、`geox-url`、`sniffer`、`dns`、`rules` 段）。
