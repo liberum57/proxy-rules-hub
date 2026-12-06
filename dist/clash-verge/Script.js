@@ -6,15 +6,17 @@ const INFO_NODE_PATTERN =
   "剩余|流量|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜，含 IATA 三字码与英文全称；CN 排除 CN2 优质线路防误杀）
+// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜）
+// 1) 易与英文单词混淆的二/三字码（MO/RU/LED/SHA/BY/IR/KP）严格仅匹配大写；移除 CAN 防止误杀加拿大节点
 const AI_BLOCKED_STRICT_PATTERN =
-  "香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKG|HKT|HKBN|MO|MFM|RU|MOW|SVO|LED|PEK|SHA|CAN|SZX|CTU|BY|IR|KP)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])CN(?:[^A-Za-z2]|$)";
+  "香港|澳门|俄罗斯|中国|回国|广州|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:MO|RU|LED|SHA|BY|IR|KP)(?:[^A-Za-z]|$)";
+// 2) 无英文歧义的英文地名、机场三字码、运营商码与 CN（排除 CN2 优质线路）不区分大小写，防止 hk-01 / hkg-01 / cn-01 等小写节点漏网
 const AI_BLOCKED_EN_PATTERN =
-  "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran";
+  "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|(?:^|[^A-Za-z])(?:hk|hkg|hkt|hkbn|mfm|mow|svo|pek|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)";
 const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
 const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
 
-// 给 proxy-providers 策略组使用的 Mihomo Go RE2 exclude-filter（使用 (?-i:...) 严格限定二/三字码仅匹配大写，防止误杀 "by" 等小写英文词）
+// 给 proxy-providers 策略组使用的 Mihomo Go RE2 exclude-filter（严格大写段用 (?-i:...)，防误杀 "by"/"led" 等小写词）
 const PROVIDER_INFO_EXCLUDE = "(?i:" + INFO_NODE_PATTERN + ")";
 const PROVIDER_AI_EXCLUDE =
   "(?i:" + INFO_NODE_PATTERN + "|" + AI_BLOCKED_EN_PATTERN + ")|(?-i:" + AI_BLOCKED_STRICT_PATTERN + ")";
@@ -37,9 +39,26 @@ function isAiBlockedRegion(name) {
 
 function ensureDirectTag(server) {
   if (typeof server !== "string") return server;
-  if (server.indexOf("#") !== -1) return server;
-  // 纯 IP 或 DoH/DoT 加上 #DIRECT，避免开启 respect-rules 后解析节点域名死循环
-  return server + "#DIRECT";
+  const s = server.trim();
+  if (!s) return s;
+  // Mihomo 特殊协议/关键字禁止拼接 #DIRECT（否则 system 会被解析成 udp://system:53，dhcp://system 会当成网卡名报错）
+  if (/^(?:system(?::\/\/)?|dhcp:\/\/|rcode:\/\/|ts:\/\/|tailscale:\/\/|et:\/\/|easytier:\/\/)/i.test(s)) {
+    return s;
+  }
+  if (s.indexOf("#") !== -1) return s;
+  // 裸 IPv6 地址需加方括号与 udp:// 前缀，防止 url.Parse 报 invalid port 致命错误
+  if (s.indexOf("://") === -1 && s.indexOf(":") !== -1 && s.charAt(0) !== "[") {
+    return "udp://[" + s + "]#DIRECT";
+  }
+  // 纯 IPv4 或 DoH/DoT/DoQ 加上 #DIRECT，避免开启 respect-rules 后解析节点域名死循环
+  return s + "#DIRECT";
+}
+
+function extractHostFromUrl(urlStr) {
+  if (typeof urlStr !== "string") return null;
+  const m = urlStr.trim().match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/(?:\[([^\]]+)\]|([^\/:?#]+))/);
+  const host = m ? (m[1] || m[2]) : null;
+  return host ? host.toLowerCase() : null;
 }
 
 function uniqueList(arr) {
@@ -149,11 +168,16 @@ function main(config, profileName) {
     const aiGroup = {
       name: "AI 专用",
       type: "select",
-      proxies: aiSafeNames.concat(["PROXY"]),
     };
+    // 仅有内联 AI 可用节点时写入 proxies（避免纯 proxy-providers 场景下把 "PROXY" 置顶导致首次默认选中港俄节点）
+    if (aiSafeNames.length > 0) {
+      aiGroup.proxies = aiSafeNames.concat(["PROXY"]);
+    }
     if (hasProviders) {
       aiGroup.use = providerNames;
       aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
+    } else if (!aiGroup.proxies) {
+      aiGroup.proxies = ["PROXY"];
     }
     proxyGroups.push(aiGroup);
   }
@@ -228,12 +252,11 @@ function main(config, profileName) {
     "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   };
 
-  // 5. TUN 优化参数（含 IPv6 闭环接管 + Tailscale MagicDNS 100.100.100.100/32 放行；保留界面 TUN 开关状态）
+  // 5. TUN 优化参数（含 IPv6 闭环接管 + Tailscale MagicDNS 100.100.100.100/32 放行；
+  //    不硬编码 device（防止 macOS 非 utun* 报错）与 mtu（防止 PPPoE/WireGuard 分片）；保留界面 TUN 开关状态）
   const origTun = config.tun && typeof config.tun === "object" ? config.tun : {};
-  config["tun"] = {
-    enable: typeof origTun.enable === "boolean" ? origTun.enable : true,
+  const tunConfig = {
     stack: "mixed",
-    device: "Mihomo",
     "inet4-address": ["198.18.0.1/30"],
     "inet6-address": ["fdfe:dcba:9876::1/126"],
     "auto-route": true,
@@ -242,8 +265,17 @@ function main(config, profileName) {
     "endpoint-independent-nat": true,
     "route-exclude-address": ["100.100.100.100/32"],
     "dns-hijack": ["any:53", "tcp://any:53"],
-    mtu: 1500,
   };
+  if (typeof origTun.enable === "boolean") {
+    tunConfig.enable = origTun.enable;
+  }
+  if (typeof origTun.device === "string" && origTun.device.trim()) {
+    tunConfig.device = origTun.device;
+  }
+  if (typeof origTun.mtu === "number" && origTun.mtu > 0) {
+    tunConfig.mtu = origTun.mtu;
+  }
+  config["tun"] = tunConfig;
 
   // 6. 零泄漏 DNS 体系（严格写入 proxy-server-nameserver-policy 兼容机场私有节点解析 + 按需保留节点专用 hosts）
   const origDns = config.dns && typeof config.dns === "object" ? config.dns : {};
@@ -252,30 +284,49 @@ function main(config, profileName) {
     : [];
   const mergedProxyServerDns = uniqueList(origProxyDns.concat(CN_DOH));
 
-  // 收集所有代理节点自身的 server 域名
+  // 收集所有代理节点及 proxy-providers 自身的域名
   const proxyServerHosts = {};
   for (let i = 0; i < allProxies.length; i++) {
     if (allProxies[i] && typeof allProxies[i].server === "string") {
       proxyServerHosts[allProxies[i].server.toLowerCase()] = true;
     }
   }
+  if (hasProviders) {
+    for (let i = 0; i < providerNames.length; i++) {
+      const prov = config["proxy-providers"][providerNames[i]];
+      if (prov && typeof prov.url === "string") {
+        const ph = extractHostFromUrl(prov.url);
+        if (ph) proxyServerHosts[ph] = true;
+      }
+    }
+  }
   const serverHostList = Object.keys(proxyServerHosts);
 
-  // 6a. 提取原订阅针对「代理节点自身域名」的定制解析，并正确写入 proxy-server-nameserver-policy（支持通配后缀匹配）
+  // 6a. 提取原订阅针对「代理节点自身域名」的定制解析，并正确写入 proxy-server-nameserver-policy
+  //     对纯 proxy-providers 订阅，无条件保留原 proxy-server-nameserver-policy 条目（节点在远程拉取前不可见）
   const proxyServerPolicy = {};
-  const policySources = [
-    origDns["proxy-server-nameserver-policy"],
-    origDns["nameserver-policy"],
-  ];
-  for (let s = 0; s < policySources.length; s++) {
-    const src = policySources[s];
-    if (!src || typeof src !== "object") continue;
-    const keys = Object.keys(src);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (!policyKeyMatchesProxyServer(k, serverHostList)) continue;
+  const origPsPolicy = origDns["proxy-server-nameserver-policy"];
+  if (origPsPolicy && typeof origPsPolicy === "object") {
+    const psKeys = Object.keys(origPsPolicy);
+    for (let i = 0; i < psKeys.length; i++) {
+      const k = psKeys[i];
+      if (!hasProviders && !policyKeyMatchesProxyServer(k, serverHostList)) continue;
+      const val = origPsPolicy[k];
+      if (Array.isArray(val)) {
+        proxyServerPolicy[k] = val.map(ensureDirectTag);
+      } else if (typeof val === "string") {
+        proxyServerPolicy[k] = ensureDirectTag(val);
+      }
+    }
+  }
+  const origNsPolicy = origDns["nameserver-policy"];
+  if (origNsPolicy && typeof origNsPolicy === "object") {
+    const nsKeys = Object.keys(origNsPolicy);
+    for (let i = 0; i < nsKeys.length; i++) {
+      const k = nsKeys[i];
       if (proxyServerPolicy[k]) continue;
-      const val = src[k];
+      if (!policyKeyMatchesProxyServer(k, serverHostList)) continue;
+      const val = origNsPolicy[k];
       if (Array.isArray(val)) {
         proxyServerPolicy[k] = val.map(ensureDirectTag);
       } else if (typeof val === "string") {
@@ -303,7 +354,7 @@ function main(config, profileName) {
     delete config["hosts"];
   }
 
-  // 6c. 构建 nameserver-policy（注：Mihomo 底层 map 不保证同级 geosite 顺序，重叠域名由下方 respect-rules: true 与有序 rules 兜底保障 0 泄露；geosite: 键绝不与 +. 混写）
+  // 6c. 构建 nameserver-policy（现代 Mihomo 使用 OrderedMap 严格按写入顺序匹配；geosite: 键绝不与 +. 混写）
   const nameserverPolicy = {};
   // [1] 局域网 / Tailscale / Captive Wi-Fi 门户探测 -> 本地系统 DHCP DNS（仅此纯内网/门户集合，0 海外泄露）
   nameserverPolicy["geosite:private"] = ["system"];
@@ -364,6 +415,7 @@ function main(config, profileName) {
     "respect-rules": true,
     "proxy-server-nameserver": mergedProxyServerDns,
     "direct-nameserver": CN_DOH.slice(),
+    "direct-nameserver-follow-policy": true,
     nameserver: OVERSEAS_DOH.slice(),
     "nameserver-policy": nameserverPolicy,
   };

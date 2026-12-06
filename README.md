@@ -16,7 +16,7 @@
   - TUN 内部接管 IPv6：在 `GEOIP,CN` 之后精准阻断剩余海外公网 `::/0` IPv6（放行局域网 `fe80::/10`、`fc00::/7` 与国内视频 PCDN / HTTPDNS 的国内 IPv6 直连），既彻底防海外双栈/5G 旁路泄露，又不误杀红果短剧/抖音/B站等国内视频 IPv6；
   - Shadowrocket 启用 `hijack-dns = *:53`、`#proxy` 回退 DoH，全部 IP/GEOIP 规则显式内联 `,no-resolve`。
 - **自定义规则优先级最高**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 之前，已默认修复 `category-games@cn` 误伤 Steam 创意工坊（`steamusercontent.com`）、`apple@cn` 误伤 Apple Intelligence（`guzzoni.apple.com`、`configuration.ls.apple.com`），并预补未进上游的国内视频/PCDN 域（`nexusedgeio.com`、`bytevcloudapi.com`、`bytevcloudvod.com`、`byteicdn.com`）。
-- **每日自动进化 + 换节点一劳永逸**：底层统一通过官方 `cdn.jsdelivr.net` 对接 `MetaCubeX/meta-rules-dat` + `Loyalsoldier/surge-rules` 每日自动更新；每周一自动巡检全部上游链接，断链自动开 GitHub Issue 告警并在恢复后自关闭。
+- **每日自动进化 + 换节点一劳永逸**：底层统一通过官方 `cdn.jsdelivr.net` 对接全量活跃日更上游（`MetaCubeX/meta-rules-dat` + `Loyalsoldier/surge-rules` + `Repcz/Tool`，已剔除已归档停更的 `blackmatrix7/ios_rule_script`）；每周一自动巡检全部上游链接的 HTTP 200、严格规则白名单与 GitHub 仓库存活性（自动拦截 `archived` / 长期停更），异常自动开 GitHub Issue 告警并在恢复后自关闭。
 
 > **⚠️ 安全约定**：本仓库保持 **Private（私有）**，**切勿写入任何节点密码、UUID 或机场订阅链接**。
 
@@ -35,7 +35,7 @@ proxy-rules-hub/
     ├── mihomo/override.yaml            # OpenClash (Meta) / CMFA / Mihomo 纯 YAML 覆写
     ├── v2rayn/
     │   ├── routing.json                # v2rayN / v2rayNG 剪贴板一键导入路由（无 port 0-65535 陷阱）
-    │   ├── dns-xray.json               # v2rayN Xray 0 泄露分流 DNS（含 skipFallback + finalQuery 双海外 DoH）
+    │   ├── dns-xray.json               # v2rayN Xray 0 泄露分流 DNS（国内 223.5.5.5 + 1.12.12.12 / 海外 1.1.1.1 + 8.8.8.8 全双活）
     │   └── dns-singbox.json            # v2rayN sing-box 1.12+ 0 泄露分流 DNS
     ├── sing-box/route.json             # sing-box 1.12+/1.14+ 完整 0 泄露 dns + route + .srs
     ├── shadowrocket/rules.conf         # Shadowrocket（小火箭 iOS）0 泄露完整配置
@@ -49,7 +49,7 @@ proxy-rules-hub/
 
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
 1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
-2. 重新切换或刷新一次当前订阅即生效；自动兼容单节点、多节点、机场私有 `proxy-server-nameserver-policy` / 节点 `hosts` 以及 `proxy-providers` 订阅（自动过滤假节点、多地区机场自动拆 `AI 专用` 组排除港澳俄中及 IATA 三字码）。
+2. 重新切换或刷新一次当前订阅即生效；自动兼容单节点、多节点、机场私有 `proxy-server-nameserver-policy`（安全保留 `system` / `dhcp://` / IPv6 与 `direct-nameserver-follow-policy`）及纯 `proxy-providers` 订阅（不硬编码 macOS 不兼容的 TUN `device` 与 `mtu`；自动过滤假节点与含小写 `hk-01`/`cn-01` 在内的 AI 封锁区且不误杀 `CN2` 与加拿大 `CAN` 节点）。
 
 ### 2. OpenClash (Meta) / Clash Meta for Android (CMFA)（纯 YAML，不含 Stash）
 1. 使用 `dist/mihomo/override.yaml` 覆盖 `geodata-mode`、`geox-url`、`sniffer`、`dns`、`rules` 段。
@@ -66,15 +66,17 @@ proxy-rules-hub/
   2. 在 v2rayNG 设置中将 **远程 DNS** 设为 `https://1.1.1.1/dns-query`、**国内 DNS** 设为 `https+local://223.5.5.5/dns-query`。
 
 ### 4. sing-box 1.12+/1.14+ 原生客户端（iOS SFI / Android SFA / GUI.for.SingBox / 软路由）
-- `dist/sing-box/route.json` 已完整包含 **0 泄露 `"dns"` + `"route"`**（无 `detour: "direct"` 崩溃、无废弃字段、屏蔽 Type 65 HTTPS/SVCB、精准 `protocol: "quic"` 拦截不伤 DTLS SSL-VPN、`.srs` 通过代理安全拉取）。直接合入你的主配置并确保 `outbounds` 含 `"proxy"` 和 `"direct"` 即可。
+- `dist/sing-box/route.json` 已完整包含 **0 泄露 `"dns"` + `"route"`**（无 `detour: "direct"` 崩溃、无废弃 `download_detour` / `independent_cache` 字段、屏蔽 Type 65 HTTPS/SVCB、精准 `protocol: "quic"` 拦截不伤 DTLS SSL-VPN、`.srs` 通过默认代理出站安全拉取）。直接合入你的主配置并确保 `outbounds` 含 `"proxy"` 和 `"direct"` 即可（若你的代理节点自身使用被墙/污染域名，建议在节点或 hosts 预填其 IP）。
 
 ### 5. Shadowrocket（小火箭 iOS）
 - 将 `dist/shadowrocket/rules.conf` 发到 iPhone → 共享到 **Shadowrocket** → 底部「配置」点 `rules.conf` → **使用配置**，首页确认 **全局路由 = 配置**。
 - 确认小火箭「设置 → DNS」未手动覆写国内运营商 DNS，且 iOS 关闭「iCloud 私密中继」。
 
 ### 6. Surge（iOS / macOS）与 Loon（iOS）
-- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 `[General]` 开启 `block-quic = all-proxy` 与纯 IP DoH）。
-- **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`）。
+- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 `[General]` 开启 `block-quic = all-proxy`、`ipv6 = true` 与纯 IP DoH）。
+- **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`），并按文件顶部注释在 Loon `[General]` 中同步配置纯 IP DoH、`ipv6 = true` 与 `disable-stun = true`。
+
+> **💡 长期免维护提示**：日常无需任何手动改动（上游规则每日自动更新）。只有偶尔发现漏网域名时才需要编辑 `custom.yaml` 并推送，CI 会秒级重建全部 9 份 `dist/` 产物；若后续希望主力客户端也能省去手工复制，可为本私有库生成一个仅具 `Contents: Read-only` 权限的 Fine-Grained PAT 用于主力客户端拉取 Raw 配置（绝不泄露任何节点密码或订阅链接）。
 
 ---
 

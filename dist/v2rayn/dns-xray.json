@@ -54,11 +54,34 @@
         "domain:bytevcloudvod.com",
         "domain:byteicdn.com"
       ],
+      "skipFallback": true
+    },
+    {
+      "address": "https+local://1.12.12.12/dns-query",
+      "domains": [
+        "geosite:category-games@cn",
+        "geosite:microsoft@cn",
+        "geosite:apple@cn",
+        "domain:nexusedgeio.com",
+        "domain:bytevcloudapi.com",
+        "domain:bytevcloudvod.com",
+        "domain:byteicdn.com"
+      ],
       "skipFallback": true,
       "finalQuery": true
     },
     {
       "address": "https+local://223.5.5.5/dns-query",
+      "domains": [
+        "geosite:cn"
+      ],
+      "expectedIPs": [
+        "geoip:cn"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "https+local://1.12.12.12/dns-query",
       "domains": [
         "geosite:cn"
       ],

@@ -13,7 +13,7 @@ on:
     branches:
       - main
   schedule:
-    # 每周一北京时间 10:17（UTC 02:17，错开整点）自动巡检全部上游规则链接存活性与纯域名不变式
+    # 每周一北京时间 10:17（UTC 02:17，错开整点）自动巡检全部上游规则链接存活性、白名单语法与上游仓库活跃度
     - cron: "17 2 * * 1"
   workflow_dispatch:
 
@@ -41,6 +41,15 @@ jobs:
       - name: Build all client configs (zero warnings)
         run: python3 -W error scripts/build.py
 
+      - name: Verify PR dist/ is committed and in sync
+        if: github.event_name == 'pull_request'
+        run: |
+          if ! git diff --quiet dist/; then
+            echo "::error::dist/ is out of sync with scripts/build.py or custom.yaml. Run 'python scripts/build.py' and commit dist/."
+            git status --short dist/
+            exit 1
+          fi
+
       - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Suite
         run: |
           python3 -m json.tool dist/v2rayn/routing.json > /dev/null
@@ -51,59 +60,133 @@ jobs:
           ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
           python3 -m unittest discover -s tests -v
 
-      - name: Weekly upstream URL health & pure-domain check (all 24 URLs)
+      - name: Weekly upstream URL health, strict whitelist & repo liveness check
         id: health
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'EOF'
-          import os, re, time, urllib.request
+          import datetime, json, os, re, time, urllib.request
 
-          def fetch_with_retry(url, method="GET", timeout=20, attempts=3):
+          def fetch_with_retry(url, method="GET", timeout=20, attempts=3, headers=None):
               last_exc = None
+              req_headers = {"User-Agent": "proxy-rules-hub-healthcheck/2.0"}
+              if headers:
+                  req_headers.update(headers)
               for attempt in range(1, attempts + 1):
                   try:
-                      req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"}, method=method)
+                      req = urllib.request.Request(url, headers=req_headers, method=method)
                       with urllib.request.urlopen(req, timeout=timeout) as r:
                           assert r.status == 200, f"HTTP {r.status} for {url}"
-                          return r.read().decode("utf-8", "ignore") if method == "GET" else ""
+                          cl = r.headers.get("Content-Length")
+                          body = r.read().decode("utf-8", "ignore") if method == "GET" else ""
+                          return body, cl
                   except Exception as exc:
                       last_exc = exc
                       if attempt < attempts:
                           time.sleep(attempt * 2)
               raise RuntimeError(f"Failed {url} after {attempts} attempts: {last_exc}")
 
-          apple_urls = set()
+          domain_set_urls = set()
+          rule_set_urls = set()
           binary_urls = set()
+          github_repos = set()
+
           for p in ("dist/shadowrocket/rules.conf", "dist/surge/rules-snippet.conf", "dist/loon/rules-snippet.conf"):
               txt = open(p, encoding="utf-8").read()
-              for u in re.findall(r"https://[^\s,\"']+", txt):
-                  if "dns-query" not in u:
-                      apple_urls.add(u)
+              for line in txt.splitlines():
+                  s = line.strip()
+                  if not s or s.startswith("#"):
+                      continue
+                  urls_in_line = [u for u in re.findall(r"https://[^\s,\"']+", s) if "dns-query" not in u]
+                  for u in urls_in_line:
+                      if s.startswith("DOMAIN-SET,"):
+                          domain_set_urls.add(u)
+                      else:
+                          rule_set_urls.add(u)
+
           for p in ("dist/sing-box/route.json", "dist/mihomo/override.yaml"):
               txt = open(p, encoding="utf-8").read()
               for u in re.findall(r"https://[^\s,\"']+", txt):
                   if "dns-query" not in u and "gstatic" not in u:
                       binary_urls.add(u)
 
+          for u in domain_set_urls | rule_set_urls | binary_urls:
+              m = re.search(r"cdn\.jsdelivr\.net/gh/([^/]+/[^/@]+)@", u)
+              if m:
+                  github_repos.add(m.group(1))
+
           failures = []
-          for u in sorted(apple_urls):
+
+          # 1. Strict whitelist check for DOMAIN-SET lists
+          domain_set_line_re = re.compile(r"^\.?[a-zA-Z0-9*_-]+(?:\.[a-zA-Z0-9*_-]+)*$")
+          for u in sorted(domain_set_urls):
               try:
-                  body = fetch_with_retry(u, method="GET", timeout=20)
+                  body, _ = fetch_with_retry(u, method="GET", timeout=20)
+                  valid_lines = 0
                   for line in body.splitlines():
                       s = line.strip()
                       if not s or s.startswith("#"):
                           continue
-                      if s.startswith(("DOMAIN-REGEX,", "IP-CIDR,", "IP-CIDR6,", "IP-ASN,", "GEOIP,")):
-                          failures.append(f"Forbidden rule type in {u}: {s}")
+                      if not domain_set_line_re.match(s):
+                          failures.append(f"Invalid DOMAIN-SET line in {u}: {s}")
                           break
+                      valid_lines += 1
+                  if valid_lines < 100:
+                      failures.append(f"Unexpectedly small DOMAIN-SET ({valid_lines} lines) in {u}")
               except Exception as exc:
                   failures.append(str(exc))
 
-          for u in sorted(binary_urls):
+          # 2. Strict whitelist check for RULE-SET lists (AI.list allows URL-REGEX for Gemini login redirect, never IP/DOMAIN-REGEX)
+          base_allowed = ("DOMAIN,", "DOMAIN-SUFFIX,", "DOMAIN-KEYWORD,")
+          for u in sorted(rule_set_urls):
               try:
-                  fetch_with_retry(u, method="HEAD", timeout=15)
+                  body, _ = fetch_with_retry(u, method="GET", timeout=20)
+                  allowed = base_allowed + (("URL-REGEX,",) if u.endswith("/AI.list") else ())
+                  valid_lines = 0
+                  for line in body.splitlines():
+                      s = line.strip()
+                      if not s or s.startswith("#"):
+                          continue
+                      if not s.startswith(allowed):
+                          failures.append(f"Disallowed rule type in {u}: {s}")
+                          break
+                      valid_lines += 1
+                  if valid_lines < 10:
+                      failures.append(f"Unexpectedly small RULE-SET ({valid_lines} lines) in {u}")
               except Exception as exc:
                   failures.append(str(exc))
+
+          # 3. Binary Geo/.srs assets: HTTP 200 & non-empty Content-Length
+          for u in sorted(binary_urls):
+              try:
+                  _, cl = fetch_with_retry(u, method="HEAD", timeout=15)
+                  if cl is not None and int(cl) < 100:
+                      failures.append(f"Binary asset suspiciously tiny ({cl} bytes): {u}")
+              except Exception as exc:
+                  failures.append(str(exc))
+
+          # 4. Upstream GitHub repository liveness check (archived == false & pushed within 180 days)
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+          gh_headers = {"Accept": "application/vnd.github+json"}
+          if gh_token:
+              gh_headers["Authorization"] = f"Bearer {gh_token}"
+          now_utc = datetime.datetime.now(datetime.timezone.utc)
+          for repo in sorted(github_repos):
+              try:
+                  raw, _ = fetch_with_retry(f"https://api.github.com/repos/{repo}", method="GET", timeout=15, headers=gh_headers)
+                  info = json.loads(raw)
+                  if info.get("archived"):
+                      failures.append(f"Upstream GitHub repo is ARCHIVED (stopped updating): {repo}")
+                  pushed_at = info.get("pushed_at")
+                  if pushed_at:
+                      pushed_dt = datetime.datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))
+                      age_days = (now_utc - pushed_dt).days
+                      if age_days > 180:
+                          failures.append(f"Upstream GitHub repo stale ({age_days}d since last push): {repo}")
+              except Exception as exc:
+                  failures.append(f"Failed to check upstream repo liveness for {repo}: {exc}")
 
           gh_out = os.environ.get("GITHUB_OUTPUT", "").strip()
           if failures:
@@ -116,12 +199,14 @@ jobs:
               raise SystemExit(1)
 
           print(
-              f"Verified {len(apple_urls)} pure-domain rule lists + {len(binary_urls)} binary Geo/.srs assets: "
-              "all HTTP 200 & clean!"
+              f"Verified {len(domain_set_urls)} DOMAIN-SETs + {len(rule_set_urls)} RULE-SETs + "
+              f"{len(binary_urls)} binary Geo/.srs assets + {len(github_repos)} active GitHub upstreams: "
+              "all HTTP 200, strict-whitelist clean & actively maintained!"
           )
           EOF
 
       - name: Commit updated dist/ if changed
+        id: commit
         if: github.event_name == 'push'
         run: |
           git config user.name "github-actions[bot]"
@@ -130,12 +215,24 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
             for attempt in 1 2 3; do
-              git pull --rebase --autostash && git push && break
+              if git pull --rebase --autostash && git push; then
+                break
+              fi
+              git rebase --abort 2>/dev/null || true
               if [ "$attempt" -eq 3 ]; then
                 echo "git push failed after 3 attempts" >&2
                 exit 1
               fi
-              echo "git push attempt ${attempt} failed; retrying in $((attempt * 5))s..."
+              echo "git push attempt ${attempt} failed; refreshing from origin/main and rebuilding..."
+              git fetch origin main
+              git reset --hard origin/main
+              python3 -W error scripts/build.py
+              git add dist/
+              if git diff --cached --quiet; then
+                echo "dist/ already up to date after sync with origin/main."
+                break
+              fi
+              git commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
               sleep $((attempt * 5))
             done
           else
@@ -152,30 +249,45 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           ALERT_TITLE="[Alert] Proxy Rules Upstream Check Failed"
-          EXISTING_NUM=$(gh issue list --state open --limit 50 --json number,title --jq ".[] | select(.title == \"${ALERT_TITLE}\") | .number" | head -n 1 || true)
+          ALERT_LABEL="upstream-alert"
+          gh label create "${ALERT_LABEL}" --color "D93F0B" --description "Automated upstream rule health check alerts" --force || true
+
+          ISSUE_JSON=$(gh issue list --state open --label "${ALERT_LABEL}" --limit 20 --json number,title,body)
+          EXISTING_NUM=$(printf '%s' "${ISSUE_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((str(i["number"]) for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
+          EXISTING_BODY=$(printf '%s' "${ISSUE_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((i.get("body", "") for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
+
+          if [ -z "${EXISTING_NUM}" ]; then
+            FALLBACK_JSON=$(gh issue list --state open --limit 50 --json number,title,body)
+            EXISTING_NUM=$(printf '%s' "${FALLBACK_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((str(i["number"]) for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
+            EXISTING_BODY=$(printf '%s' "${FALLBACK_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((i.get("body", "") for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
+          fi
 
           if [ "${JOB_STATUS}" != "success" ] || [ "${HEALTH_OUTCOME}" != "success" ]; then
+            DETAILS="${HEALTH_SUMMARY:-See workflow logs for full traceback.}"
             BODY=$(cat <<EOF
           Automated weekly upstream rule health check failed on $(date -u +'%Y-%m-%d %H:%M UTC').
 
           - **Job status:** \`${JOB_STATUS}\`
           - **Health check outcome:** \`${HEALTH_OUTCOME}\`
-          - **Details:** ${HEALTH_SUMMARY:-See workflow logs for full traceback.}
+          - **Details:** ${DETAILS}
           - **Workflow run:** ${RUN_URL}
 
-          > To switch CDN mirror or replace a broken upstream list, edit \`JSDELIVR_HOST\` or \`APPLE_RULES_URLS\` in \`scripts/build.py\`. This issue will automatically close once checks pass again.
+          > To switch CDN mirror or replace a broken/archived upstream list, edit \`JSDELIVR_HOST\` or \`APPLE_RULES_URLS\` in \`scripts/build.py\`. This issue will automatically close once checks pass again.
           EOF
           )
             if [ -n "${EXISTING_NUM}" ]; then
-              gh issue edit "${EXISTING_NUM}" --body "${BODY}"
+              gh issue edit "${EXISTING_NUM}" --add-label "${ALERT_LABEL}" --body "${BODY}"
+              if ! printf '%s' "${EXISTING_BODY}" | grep -Fq -- "${DETAILS}"; then
+                gh issue comment "${EXISTING_NUM}" --body "Alert details changed on $(date -u +'%Y-%m-%d %H:%M UTC'): ${DETAILS} (${RUN_URL})"
+              fi
               echo "Updated existing alert issue #${EXISTING_NUM}."
             else
-              gh issue create --title "${ALERT_TITLE}" --body "${BODY}"
+              gh issue create --title "${ALERT_TITLE}" --label "${ALERT_LABEL}" --body "${BODY}"
               echo "Created new alert issue."
             fi
           elif [ -n "${EXISTING_NUM}" ]; then
-            gh issue close "${EXISTING_NUM}" --comment "All upstream rule lists and P0 anti-leak checks passed on $(date -u +'%Y-%m-%d %H:%M UTC') (${RUN_URL}). Automatically closing alert."
+            gh issue close "${EXISTING_NUM}" --comment "All upstream rule lists, GitHub repo liveness, and P0 anti-leak checks passed on $(date -u +'%Y-%m-%d %H:%M UTC') (${RUN_URL}). Automatically closing alert."
             echo "Closed recovered alert issue #${EXISTING_NUM}."
           else
-            echo "All upstream URLs healthy; no alert issue open."
+            echo "All upstream URLs and GitHub upstreams healthy; no alert issue open."
           fi

@@ -81,6 +81,11 @@ class GeneratedDistRegressionTests(unittest.TestCase):
                     txt,
                     f"Unofficial testingcf alias found in {path}; use official cdn.jsdelivr.net",
                 )
+                self.assertNotIn(
+                    "blackmatrix7/ios_rule_script",
+                    txt,
+                    f"Archived upstream blackmatrix7/ios_rule_script found in {path}",
+                )
 
     def test_singbox_p0_gates(self) -> None:
         for rel in ("sing-box/route.json", "v2rayn/dns-singbox.json"):
@@ -127,11 +132,18 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertEqual(str_servers, ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"])
         for s in dict_servers:
             self.assertIs(s.get("skipFallback"), True)
+        # [0]=localhost(private+captive), [1..2]=overseas 1.1.1.1+8.8.8.8(final), [3..4]=@cn 223.5.5.5+1.12.12.12(final), [5..6]=cn 223.5.5.5+1.12.12.12(expectedIPs)
+        self.assertEqual(len(dict_servers), 7)
         self.assertIs(dict_servers[0].get("finalQuery"), True)
+        self.assertFalse(dict_servers[1].get("finalQuery"))
         self.assertIs(dict_servers[2].get("finalQuery"), True)
-        self.assertIs(dict_servers[3].get("finalQuery"), True)
-        self.assertEqual(dict_servers[4].get("expectedIPs"), ["geoip:cn"])
-        self.assertFalse(dict_servers[4].get("finalQuery"))
+        self.assertEqual(dict_servers[3].get("address"), "https+local://223.5.5.5/dns-query")
+        self.assertFalse(dict_servers[3].get("finalQuery"))
+        self.assertEqual(dict_servers[4].get("address"), "https+local://1.12.12.12/dns-query")
+        self.assertIs(dict_servers[4].get("finalQuery"), True)
+        for idx in (5, 6):
+            self.assertEqual(dict_servers[idx].get("expectedIPs"), ["geoip:cn"])
+            self.assertFalse(dict_servers[idx].get("finalQuery"))
 
     def test_clash_verge_and_mihomo_p0_gates_and_cn2_safety(self) -> None:
         js = self._read("clash-verge/Script.js")
@@ -153,8 +165,13 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertIn("exclude-filter", js)
         self.assertIn("policyKeyMatchesProxyServer", js)
         self.assertIn("(?-i:", js)
+        self.assertIn('"direct-nameserver-follow-policy": true', js)
+        self.assertIn("direct-nameserver-follow-policy: true", yaml_txt)
+        # macOS TUN compatibility: must NOT hardcode non-utun device name or mtu: 1500
+        self.assertNotIn('device: "Mihomo"', js)
+        self.assertNotIn("mtu: 1500", js)
 
-        # Verify AI region regexes keep CN2 routes & lowercase "by" while blocking HK/MO/RU/CN/BY/IR/KP
+        # Verify AI region regexes keep CN2 routes, Canada (CAN), & lowercase "by" while blocking HK/MO/RU/CN/BY/IR/KP (including lowercase hk-01/cn-01)
         m_strict = re.search(r'const AI_BLOCKED_STRICT_PATTERN =\s*\n\s*"([^"]+)";', js)
         m_en = re.search(r'const AI_BLOCKED_EN_PATTERN =\s*\n\s*"([^"]+)";', js)
         self.assertIsNotNone(m_strict)
@@ -162,9 +179,10 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         strict_pat = m_strict.group(1).replace("\\\\", "\\")
         en_pat = m_en.group(1).replace("\\\\", "\\")
         # Ensure Go RE2 compatibility (no lookahead/lookbehind)
-        self.assertNotIn("(?!", strict_pat)
-        self.assertNotIn("(?=", strict_pat)
-        self.assertNotIn("(?<", strict_pat)
+        for pat in (strict_pat, en_pat):
+            self.assertNotIn("(?!", pat)
+            self.assertNotIn("(?=", pat)
+            self.assertNotIn("(?<", pat)
 
         rx_strict = re.compile(strict_pat)
         rx_en = re.compile(en_pat, re.IGNORECASE)
@@ -174,8 +192,11 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             "美国 CN2 GIA",
             "US-CN2-01",
             "日本 CN2",
+            "us-cn2-01",
             "新加坡 SG-01",
+            "CAN-01 Toronto",
             "US-01 by Alice",
+            "US-01 led light",
             "Tokyo Reality",
         ):
             self.assertFalse(is_blocked(should_allow), f"False-blocked AI-safe node: {should_allow}")
@@ -183,21 +204,88 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         for should_block in (
             "香港 01",
             "HK01",
+            "hk-01",
+            "hkg-02",
             "HKG-Premium",
             "澳门 MO-01",
             "CN-01 回国",
+            "cn-01",
             "CN01",
             "PEK-01",
+            "pek-02",
+            "广州 01",
             "俄罗斯 MOW-01",
             "Hong Kong 02",
             "BY-01",
         ):
             self.assertTrue(is_blocked(should_block), f"Failed to block restricted AI node: {should_block}")
 
-        # If Node.js is available locally, syntax-check Script.js too
+        # If Node.js is available locally, syntax-check AND functionally test Script.js runtime behavior
         if shutil.which("node"):
-            res = subprocess.run(["node", "--check", str(self.dist / "clash-verge/Script.js")], capture_output=True, text=True)
+            script_path = str(self.dist / "clash-verge/Script.js")
+            res = subprocess.run(["node", "--check", script_path], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"node --check failed: {res.stderr}")
+
+            harness = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+
+// 1. ensureDirectTag must NOT corrupt system / dhcp:// / bare IPv6
+assert.strictEqual(ctx.ensureDirectTag('system'), 'system');
+assert.strictEqual(ctx.ensureDirectTag('system://'), 'system://');
+assert.strictEqual(ctx.ensureDirectTag('dhcp://system'), 'dhcp://system');
+assert.strictEqual(ctx.ensureDirectTag('dhcp://en0'), 'dhcp://en0');
+assert.strictEqual(ctx.ensureDirectTag('2400:3200::1'), 'udp://[2400:3200::1]#DIRECT');
+assert.strictEqual(ctx.ensureDirectTag('223.5.5.5'), '223.5.5.5#DIRECT');
+assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#DIRECT'), 'https://223.5.5.5/dns-query#DIRECT');
+
+// 2. Standard multi-node config with system/dhcp proxy-server-nameserver & no tun block
+const out1 = ctx.main({
+  proxies: [
+    { name: 'hk-01', server: 'node1.example.net' },
+    { name: 'US-01 CN2', server: 'node2.example.net' },
+    { name: 'CAN-01 Toronto', server: 'node3.example.net' },
+  ],
+  dns: {
+    'proxy-server-nameserver': ['system', 'dhcp://system', '2400:3200::1'],
+  },
+});
+assert.strictEqual(out1.dns['direct-nameserver-follow-policy'], true);
+assert.ok(out1.dns['proxy-server-nameserver'].includes('system'));
+assert.ok(out1.dns['proxy-server-nameserver'].includes('dhcp://system'));
+assert.ok(out1.dns['proxy-server-nameserver'].includes('udp://[2400:3200::1]#DIRECT'));
+assert.strictEqual(out1.tun.enable, undefined);
+assert.strictEqual(out1.tun.device, undefined);
+const ai1 = out1['proxy-groups'].find((g) => g.name === 'AI 专用');
+assert.ok(ai1, 'AI 专用 group should exist');
+assert.ok(!ai1.proxies.includes('hk-01'), 'lowercase hk-01 must be excluded');
+assert.ok(ai1.proxies.includes('US-01 CN2'));
+assert.ok(ai1.proxies.includes('CAN-01 Toronto'));
+
+// 3. Pure proxy-providers subscription: AI group must not default to PROXY; provider policy & hosts kept
+const out2 = ctx.main({
+  'proxy-providers': { sub1: { url: 'https://sub.provider.test/list' } },
+  tun: { enable: true, device: 'utun9' },
+  hosts: { 'sub.provider.test': '1.2.3.4', 'dirty.example.com': '9.9.9.9' },
+  dns: {
+    'proxy-server-nameserver-policy': { '+.internal.airport': ['119.29.29.29', 'system'] },
+  },
+});
+assert.strictEqual(out2.tun.enable, true);
+assert.strictEqual(out2.tun.device, 'utun9');
+assert.deepStrictEqual(out2.hosts, { 'sub.provider.test': '1.2.3.4' });
+assert.deepStrictEqual(out2.dns['proxy-server-nameserver-policy']['+.internal.airport'], ['119.29.29.29#DIRECT', 'system']);
+const ai2 = out2['proxy-groups'].find((g) => g.name === 'AI 专用');
+assert.strictEqual(ai2.proxies, undefined, 'pure provider AI group must not prepend PROXY ahead of use');
+assert.deepStrictEqual(ai2.use, ['sub1']);
+"""
+            res_run = subprocess.run(["node", "-e", harness, script_path], capture_output=True, text=True)
+            self.assertEqual(res_run.returncode, 0, f"Script.js runtime tests failed:\n{res_run.stderr}")
 
     def test_shadowrocket_surge_loon_p0_gates_and_ipv6_order(self) -> None:
         sr = self._read("shadowrocket/rules.conf")
