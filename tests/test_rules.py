@@ -278,11 +278,11 @@ const out2 = ctx.main({
 });
 assert.strictEqual(out2.tun.enable, true);
 assert.strictEqual(out2.tun.device, 'utun9');
-assert.deepStrictEqual(out2.hosts, { 'sub.provider.test': '1.2.3.4' });
-assert.deepStrictEqual(out2.dns['proxy-server-nameserver-policy']['+.internal.airport'], ['119.29.29.29#DIRECT', 'system']);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.hosts)), { 'sub.provider.test': '1.2.3.4' });
+assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.dns['proxy-server-nameserver-policy']['+.internal.airport'])), ['119.29.29.29#DIRECT', 'system']);
 const ai2 = out2['proxy-groups'].find((g) => g.name === 'AI 专用');
 assert.strictEqual(ai2.proxies, undefined, 'pure provider AI group must not prepend PROXY ahead of use');
-assert.deepStrictEqual(ai2.use, ['sub1']);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
 """
             res_run = subprocess.run(["node", "-e", harness, script_path], capture_output=True, text=True)
             self.assertEqual(res_run.returncode, 0, f"Script.js runtime tests failed:\n{res_run.stderr}")
