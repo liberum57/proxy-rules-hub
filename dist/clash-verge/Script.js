@@ -3,16 +3,16 @@
 // 兼容：单节点 VPS / 多节点 VPS（如 hy2+reality）/ 多地区机场 / proxy-providers 订阅
 
 const INFO_NODE_PATTERN =
-  "剩余|流量|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
+  "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
 // OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜）
-// 1) 易与英文单词混淆的二/三字码（MO/RU/LED/SHA/BY/IR/KP）严格仅匹配大写；移除 CAN 防止误杀加拿大节点
+// 1) 易与英文单词混淆的二/三字码（MO/RU/LED/BY/IR/KP）严格仅匹配大写；SHA 排除 SHA256/SHA512；移除 CAN 防止误杀加拿大节点
 const AI_BLOCKED_STRICT_PATTERN =
-  "香港|澳门|俄罗斯|中国|回国|广州|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:MO|RU|LED|SHA|BY|IR|KP)(?:[^A-Za-z]|$)";
+  "香港|澳门|俄罗斯|中国|回国|北京|上海|深圳|广州|成都|白俄|伊朗|朝鲜|🇭🇰|🇲🇴|🇷🇺|🇨🇳|🇧🇾|🇮🇷|🇰🇵|(?:^|[^A-Za-z])(?:MO|RU|LED|BY|IR|KP)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])SHA(?:[^A-Za-z0-9]|0[0-9]|$)";
 // 2) 无英文歧义的英文地名、机场三字码、运营商码与 CN（排除 CN2 优质线路）不区分大小写，防止 hk-01 / hkg-01 / cn-01 等小写节点漏网
 const AI_BLOCKED_EN_PATTERN =
-  "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|(?:^|[^A-Za-z])(?:hk|hkg|hkt|hkbn|mfm|mow|svo|pek|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)";
+  "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|north\\s*korea|(?:^|[^A-Za-z])(?:hk|hkg|hkt|hkbn|mfm|mow|svo|pek|pkx|pvg|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)";
 const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
 const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
 
@@ -45,13 +45,28 @@ function ensureDirectTag(server) {
   if (/^(?:system(?::\/\/)?|dhcp:\/\/|rcode:\/\/|ts:\/\/|tailscale:\/\/|et:\/\/|easytier:\/\/)/i.test(s)) {
     return s;
   }
-  if (s.indexOf("#") !== -1) return s;
-  // 裸 IPv6 地址需加方括号与 udp:// 前缀，防止 url.Parse 报 invalid port 致命错误
-  if (s.indexOf("://") === -1 && s.indexOf(":") !== -1 && s.charAt(0) !== "[") {
-    return "udp://[" + s + "]#DIRECT";
+  const hashIdx = s.indexOf("#");
+  let base = hashIdx === -1 ? s : s.slice(0, hashIdx);
+  const frag = hashIdx === -1 ? "" : s.slice(hashIdx + 1);
+  // 区分裸 IPv6（含 >= 2 个冒号）与 ipv4:port / host:port（仅 1 个冒号），防止误破坏 223.5.5.5:53
+  if (base.indexOf("://") === -1) {
+    if (base.charAt(0) === "[") {
+      base = "udp://" + base;
+    } else if ((base.match(/:/g) || []).length >= 2) {
+      base = "udp://[" + base + "]";
+    }
   }
-  // 纯 IPv4 或 DoH/DoT/DoQ 加上 #DIRECT，避免开启 respect-rules 后解析节点域名死循环
-  return s + "#DIRECT";
+  // 保留 #h3=true / #ecs=... 等键值参数，但将任何原订阅代理组名（如 #PROXY）强制覆写为 #DIRECT 防引导死循环
+  const params = [];
+  if (frag) {
+    const parts = frag.split("&");
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i].indexOf("=") !== -1) {
+        params.push(parts[i]);
+      }
+    }
+  }
+  return base + "#DIRECT" + (params.length > 0 ? "&" + params.join("&") : "");
 }
 
 function extractHostFromUrl(urlStr) {
@@ -176,6 +191,10 @@ function main(config, profileName) {
     if (hasProviders) {
       aiGroup.use = providerNames;
       aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
+      // 若纯 provider 订阅全为港俄等封锁区节点，过滤为空时强制 REJECT 防止 Mihomo 回退 COMPATIBLE (等价 DIRECT) 导致直连泄露
+      if (aiSafeNames.length === 0) {
+        aiGroup["empty-fallback"] = "REJECT";
+      }
     } else if (!aiGroup.proxies) {
       aiGroup.proxies = ["PROXY"];
     }
@@ -252,9 +271,12 @@ function main(config, profileName) {
     "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   };
 
-  // 5. TUN 优化参数（含 IPv6 闭环接管 + Tailscale MagicDNS 100.100.100.100/32 放行；
+  // 5. TUN 优化参数（含 IPv6 闭环接管 + Tailscale CGNAT/MagicDNS/IPv6 网段放行并合并原排除列表；
   //    不硬编码 device（防止 macOS 非 utun* 报错）与 mtu（防止 PPPoE/WireGuard 分片）；保留界面 TUN 开关状态）
   const origTun = config.tun && typeof config.tun === "object" ? config.tun : {};
+  const origRouteExclude = Array.isArray(origTun["route-exclude-address"])
+    ? origTun["route-exclude-address"]
+    : [];
   const tunConfig = {
     stack: "mixed",
     "inet4-address": ["198.18.0.1/30"],
@@ -263,7 +285,7 @@ function main(config, profileName) {
     "auto-detect-interface": true,
     "strict-route": true,
     "endpoint-independent-nat": true,
-    "route-exclude-address": ["100.100.100.100/32"],
+    "route-exclude-address": uniqueList(["100.64.0.0/10", "fd7a:115c:a1e0::/48"].concat(origRouteExclude)),
     "dns-hijack": ["any:53", "tcp://any:53"],
   };
   if (typeof origTun.enable === "boolean") {

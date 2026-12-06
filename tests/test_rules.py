@@ -41,6 +41,47 @@ class CustomYamlParserTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 builder.parse_custom_yaml(str(p_bad))
 
+            p_conflict = Path(tmpdir) / "conflict.yaml"
+            p_conflict.write_text(
+                "direct_domains:\n  - example.com\nproxy_domains:\n  - example.com\nreject_domains: []\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                builder.parse_custom_yaml(str(p_conflict))
+
+    def test_reject_domains_wired_to_dns_and_route_layers(self) -> None:
+        cfg = {
+            "direct_domains": ["captive.apple.com"],
+            "proxy_domains": ["example.org"],
+            "reject_domains": ["ads.example.net", "tracker.example.net"],
+        }
+        js = builder.build_clash_verge_script(cfg)
+        self.assertIn('nameserverPolicy["+.ads.example.net,+.tracker.example.net"] = ["rcode://success"];', js)
+        self.assertIn('"DOMAIN-SUFFIX,ads.example.net,REJECT",', js)
+
+        ym = builder.build_mihomo_override_yaml(cfg)
+        self.assertIn('"+.ads.example.net,+.tracker.example.net":\n      - "rcode://success"', ym)
+        self.assertIn("- DOMAIN-SUFFIX,ads.example.net,REJECT", ym)
+
+        sb_dns = json.loads(builder.build_v2rayn_dns_singbox(cfg))
+        reject_dns_rules = [r for r in sb_dns["rules"] if r.get("action") == "reject"]
+        self.assertEqual(len(reject_dns_rules), 1)
+        self.assertEqual(reject_dns_rules[0]["domain_suffix"], ["ads.example.net", "tracker.example.net"])
+
+        sb_full = json.loads(builder.build_singbox_full_dns_route(cfg))
+        reject_route_rules = [r for r in sb_full["route"]["rules"] if r.get("domain_suffix") == ["ads.example.net", "tracker.example.net"]]
+        self.assertEqual(len(reject_route_rules), 1)
+        self.assertEqual(reject_route_rules[0]["action"], "reject")
+
+        # Empty lists must still produce valid JSON/JS/YAML without dangling keys
+        empty_cfg = {"direct_domains": [], "proxy_domains": [], "reject_domains": []}
+        json.loads(builder.build_v2rayn_dns_singbox(empty_cfg))
+        json.loads(builder.build_singbox_full_dns_route(empty_cfg))
+        json.loads(builder.build_v2rayn_routing(empty_cfg))
+        json.loads(builder.build_v2rayn_dns_xray(empty_cfg))
+        builder.build_clash_verge_script(empty_cfg)
+        builder.build_mihomo_override_yaml(empty_cfg)
+
 
 class GeneratedDistRegressionTests(unittest.TestCase):
     @classmethod
@@ -96,23 +137,30 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             self.assertNotIn('"download_detour"', raw)
 
         sb = json.loads(self._read("sing-box/route.json"))
+        sb_v2 = json.loads(self._read("v2rayn/dns-singbox.json"))
         self.assertEqual(sb["dns"]["final"], "dns-remote")
         self.assertEqual(sb["dns"]["strategy"], "ipv4_only")
         self.assertEqual(sb["dns"]["rules"][0]["action"], "predefined")
+        # v2rayN strict Rule4Sbox schema: query_type MUST be List<int> ([65, 64]) and rule_set MUST be List<string>
+        self.assertEqual(sb_v2["rules"][0]["query_type"], [65, 64])
+        self.assertTrue(all(isinstance(qt, int) for qt in sb_v2["rules"][0]["query_type"]))
+        for rule in sb_v2["rules"]:
+            if "rule_set" in rule:
+                self.assertIsInstance(rule["rule_set"], list, f"v2rayN requires rule_set to be a list: {rule}")
+
         declared = {x["tag"] for x in sb["route"]["rule_set"]}
         for section in (sb["dns"]["rules"], sb["route"]["rules"]):
             for rule in section:
                 rs = rule.get("rule_set")
-                if isinstance(rs, str):
-                    self.assertIn(rs, declared)
-                elif isinstance(rs, list):
+                if rs is not None:
+                    self.assertIsInstance(rs, list, f"Normalize rule_set to list for consistency: {rule}")
                     for tag in rs:
                         self.assertIn(tag, declared)
 
         # Verify overseas raw IPv6 reject sits strictly after resolve(ipv4_only) and geoip-cn
         route_rules = sb["route"]["rules"]
         idx_resolve = next(i for i, r in enumerate(route_rules) if r.get("action") == "resolve")
-        idx_geoip_cn = next(i for i, r in enumerate(route_rules) if r.get("rule_set") == "geoip-cn")
+        idx_geoip_cn = next(i for i, r in enumerate(route_rules) if r.get("rule_set") == ["geoip-cn"])
         idx_v6_reject = next(i for i, r in enumerate(route_rules) if r.get("ip_cidr") == ["::/0"] and r.get("action") == "reject")
         self.assertLess(idx_resolve, idx_geoip_cn)
         self.assertLess(idx_geoip_cn, idx_v6_reject)
@@ -171,7 +219,17 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertNotIn('device: "Mihomo"', js)
         self.assertNotIn("mtu: 1500", js)
 
-        # Verify AI region regexes keep CN2 routes, Canada (CAN), & lowercase "by" while blocking HK/MO/RU/CN/BY/IR/KP (including lowercase hk-01/cn-01)
+        # Verify INFO_NODE_PATTERN filters info lines without false-blocking real nodes containing "流量"
+        m_info = re.search(r'const INFO_NODE_PATTERN =\s*\n\s*"([^"]+)";', js)
+        self.assertIsNotNone(m_info)
+        info_pat = m_info.group(1).replace("\\\\", "\\")
+        rx_info = re.compile(info_pat, re.IGNORECASE)
+        for real_node in ("美国-大流量-01", "日本-0.5x流量", "新加坡-不限流量"):
+            self.assertFalse(rx_info.search(real_node), f"INFO_NODE_PATTERN false-blocked real node: {real_node}")
+        for fake_node in ("剩余流量：100GB", "流量重置：10天", "套餐到期：2027-01-01", "Traffic Reset: 5d"):
+            self.assertTrue(rx_info.search(fake_node), f"INFO_NODE_PATTERN missed info node: {fake_node}")
+
+        # Verify AI region regexes keep CN2 routes, Canada (CAN), SHA256 & lowercase "by" while blocking HK/MO/RU/CN/BY/IR/KP (including lowercase hk-01/cn-01 & PVG/PKX)
         m_strict = re.search(r'const AI_BLOCKED_STRICT_PATTERN =\s*\n\s*"([^"]+)";', js)
         m_en = re.search(r'const AI_BLOCKED_EN_PATTERN =\s*\n\s*"([^"]+)";', js)
         self.assertIsNotNone(m_strict)
@@ -197,6 +255,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             "CAN-01 Toronto",
             "US-01 by Alice",
             "US-01 led light",
+            "US-SHA256-01",
+            "US-SHA512-02",
             "Tokyo Reality",
         ):
             self.assertFalse(is_blocked(should_allow), f"False-blocked AI-safe node: {should_allow}")
@@ -213,7 +273,19 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             "CN01",
             "PEK-01",
             "pek-02",
+            "PVG-01",
+            "PKX-02",
+            "SHA-01",
+            "SHA01",
+            "北京 01",
+            "上海 01",
+            "深圳 01",
             "广州 01",
+            "成都 01",
+            "伊朗 01",
+            "白俄 01",
+            "朝鲜 01",
+            "North Korea 01",
             "俄罗斯 MOW-01",
             "Hong Kong 02",
             "BY-01",
@@ -235,42 +307,51 @@ const ctx = {};
 vm.createContext(ctx);
 vm.runInContext(code, ctx);
 
-// 1. ensureDirectTag must NOT corrupt system / dhcp:// / bare IPv6
+// 1. ensureDirectTag must NOT corrupt system / dhcp:// / ipv4:port / [ipv6]:port / bare IPv6, and must replace #PROXY with #DIRECT
 assert.strictEqual(ctx.ensureDirectTag('system'), 'system');
 assert.strictEqual(ctx.ensureDirectTag('system://'), 'system://');
 assert.strictEqual(ctx.ensureDirectTag('dhcp://system'), 'dhcp://system');
 assert.strictEqual(ctx.ensureDirectTag('dhcp://en0'), 'dhcp://en0');
 assert.strictEqual(ctx.ensureDirectTag('2400:3200::1'), 'udp://[2400:3200::1]#DIRECT');
+assert.strictEqual(ctx.ensureDirectTag('[2400:3200::1]:53'), 'udp://[2400:3200::1]:53#DIRECT');
 assert.strictEqual(ctx.ensureDirectTag('223.5.5.5'), '223.5.5.5#DIRECT');
+assert.strictEqual(ctx.ensureDirectTag('223.5.5.5:53'), '223.5.5.5:53#DIRECT');
 assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#DIRECT'), 'https://223.5.5.5/dns-query#DIRECT');
+assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#h3=true'), 'https://223.5.5.5/dns-query#DIRECT&h3=true');
+assert.strictEqual(ctx.ensureDirectTag('https://1.1.1.1/dns-query#PROXY&h3=true'), 'https://1.1.1.1/dns-query#DIRECT&h3=true');
 
-// 2. Standard multi-node config with system/dhcp proxy-server-nameserver & no tun block
+// 2. Standard multi-node config with system/dhcp/ip:port proxy-server-nameserver & no tun block
 const out1 = ctx.main({
   proxies: [
     { name: 'hk-01', server: 'node1.example.net' },
     { name: 'US-01 CN2', server: 'node2.example.net' },
     { name: 'CAN-01 Toronto', server: 'node3.example.net' },
+    { name: '美国-大流量-01', server: 'node4.example.net' },
   ],
   dns: {
-    'proxy-server-nameserver': ['system', 'dhcp://system', '2400:3200::1'],
+    'proxy-server-nameserver': ['system', 'dhcp://system', '2400:3200::1', '223.5.5.5:53'],
   },
 });
 assert.strictEqual(out1.dns['direct-nameserver-follow-policy'], true);
 assert.ok(out1.dns['proxy-server-nameserver'].includes('system'));
 assert.ok(out1.dns['proxy-server-nameserver'].includes('dhcp://system'));
 assert.ok(out1.dns['proxy-server-nameserver'].includes('udp://[2400:3200::1]#DIRECT'));
+assert.ok(out1.dns['proxy-server-nameserver'].includes('223.5.5.5:53#DIRECT'));
 assert.strictEqual(out1.tun.enable, undefined);
 assert.strictEqual(out1.tun.device, undefined);
+assert.ok(out1.tun['route-exclude-address'].includes('100.64.0.0/10'));
+assert.ok(out1.tun['route-exclude-address'].includes('fd7a:115c:a1e0::/48'));
 const ai1 = out1['proxy-groups'].find((g) => g.name === 'AI 专用');
 assert.ok(ai1, 'AI 专用 group should exist');
 assert.ok(!ai1.proxies.includes('hk-01'), 'lowercase hk-01 must be excluded');
 assert.ok(ai1.proxies.includes('US-01 CN2'));
 assert.ok(ai1.proxies.includes('CAN-01 Toronto'));
+assert.ok(ai1.proxies.includes('美国-大流量-01'));
 
-// 3. Pure proxy-providers subscription: AI group must not default to PROXY; provider policy & hosts kept
+// 3. Pure proxy-providers subscription: AI group must not default to PROXY, sets empty-fallback=REJECT; provider policy, route-exclude & hosts kept
 const out2 = ctx.main({
   'proxy-providers': { sub1: { url: 'https://sub.provider.test/list' } },
-  tun: { enable: true, device: 'utun9' },
+  tun: { enable: true, device: 'utun9', 'route-exclude-address': ['192.168.50.0/24'] },
   hosts: { 'sub.provider.test': '1.2.3.4', 'dirty.example.com': '9.9.9.9' },
   dns: {
     'proxy-server-nameserver-policy': { '+.internal.airport': ['119.29.29.29', 'system'] },
@@ -278,10 +359,13 @@ const out2 = ctx.main({
 });
 assert.strictEqual(out2.tun.enable, true);
 assert.strictEqual(out2.tun.device, 'utun9');
+assert.ok(out2.tun['route-exclude-address'].includes('100.64.0.0/10'));
+assert.ok(out2.tun['route-exclude-address'].includes('192.168.50.0/24'));
 assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.hosts)), { 'sub.provider.test': '1.2.3.4' });
 assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.dns['proxy-server-nameserver-policy']['+.internal.airport'])), ['119.29.29.29#DIRECT', 'system']);
 const ai2 = out2['proxy-groups'].find((g) => g.name === 'AI 专用');
 assert.strictEqual(ai2.proxies, undefined, 'pure provider AI group must not prepend PROXY ahead of use');
+assert.strictEqual(ai2['empty-fallback'], 'REJECT', 'pure provider AI group must reject instead of falling back to COMPATIBLE/DIRECT');
 assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
 """
             res_run = subprocess.run(["node", "-e", harness, script_path], capture_output=True, text=True)
@@ -298,9 +382,12 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
         sg = self._read("surge/rules-snippet.conf")
         self.assertIn("FINAL,PROXY,dns-failed", sg)
         self.assertIn("REJECT-NO-DROP", sg)
+        self.assertIn("encrypted-dns-server = https://223.5.5.5/dns-query", sg)
+        self.assertIsNone(re.search(r"(?<!encrypted-)dns-server\s*=\s*https://", sg))
 
         ln = self._read("loon/rules-snippet.conf")
         self.assertIn("[Remote Rule]", ln)
+        self.assertIn("block-quic=true", ln)
         self.assertFalse(any(line.strip().startswith("DOMAIN-SET,") for line in ln.splitlines()))
 
         for rel, txt in (
@@ -327,6 +414,27 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
                 geoip_idx,
                 f"IP-CIDR6,::/0,REJECT must come AFTER GEOIP,CN,DIRECT,no-resolve in {rel}",
             )
+
+    def test_ci_workflow_repo_liveness_regex_mirror_agnostic(self) -> None:
+        wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
+        self.assertNotIn(r'cdn\.jsdelivr\.net/gh/', wf, "CI repo regex must not hardcode cdn.jsdelivr.net")
+        self.assertIn(r"/gh/([^/]+/[^/@]+)@", wf)
+        self.assertIn("dist/clash-verge/Script.js", wf)
+        # Validate override.yaml locally if PyYAML or ruby is installed
+        override_path = self.dist / "mihomo" / "override.yaml"
+        try:
+            import yaml  # type: ignore
+            parsed = yaml.safe_load(override_path.read_text(encoding="utf-8"))
+            self.assertIsInstance(parsed, dict)
+            self.assertIn("rules", parsed)
+        except ImportError:
+            if shutil.which("ruby"):
+                res = subprocess.run(
+                    ["ruby", "-ryaml", "-e", "YAML.load_file(ARGV[0])", str(override_path)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, f"ruby YAML validation failed: {res.stderr}")
 
 
 if __name__ == "__main__":

@@ -22,8 +22,8 @@
     "rules": [
       {
         "query_type": [
-          "HTTPS",
-          "SVCB"
+          65,
+          64
         ],
         "action": "predefined",
         "rcode": "NOERROR"
@@ -79,7 +79,9 @@
         "server": "dns-remote"
       },
       {
-        "rule_set": "geosite-cn",
+        "rule_set": [
+          "geosite-cn"
+        ],
         "server": "dns-direct"
       }
     ],
@@ -112,7 +114,9 @@
         "outbound": "direct"
       },
       {
-        "rule_set": "geosite-private",
+        "rule_set": [
+          "geosite-private"
+        ],
         "outbound": "direct"
       },
       {
@@ -164,7 +168,9 @@
         "outbound": "proxy"
       },
       {
-        "rule_set": "geosite-cn",
+        "rule_set": [
+          "geosite-cn"
+        ],
         "outbound": "direct"
       },
       {
@@ -172,7 +178,9 @@
         "strategy": "ipv4_only"
       },
       {
-        "rule_set": "geoip-cn",
+        "rule_set": [
+          "geoip-cn"
+        ],
         "outbound": "direct"
       },
       {

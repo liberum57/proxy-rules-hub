@@ -106,18 +106,22 @@ jobs:
                       else:
                           rule_set_urls.add(u)
 
-          for p in ("dist/sing-box/route.json", "dist/mihomo/override.yaml"):
+          for p in ("dist/sing-box/route.json", "dist/mihomo/override.yaml", "dist/clash-verge/Script.js"):
               txt = open(p, encoding="utf-8").read()
               for u in re.findall(r"https://[^\s,\"']+", txt):
                   if "dns-query" not in u and "gstatic" not in u:
                       binary_urls.add(u)
 
           for u in domain_set_urls | rule_set_urls | binary_urls:
-              m = re.search(r"cdn\.jsdelivr\.net/gh/([^/]+/[^/@]+)@", u)
+              m = re.search(r"/gh/([^/]+/[^/@]+)@", u)
               if m:
                   github_repos.add(m.group(1))
 
           failures = []
+          if len(github_repos) < 3:
+              failures.append(
+                  f"Expected >= 3 upstream GitHub repos for liveness check, found {len(github_repos)}: {sorted(github_repos)}"
+              )
 
           # 1. Strict whitelist check for DOMAIN-SET lists
           domain_set_line_re = re.compile(r"^\.?[a-zA-Z0-9*_-]+(?:\.[a-zA-Z0-9*_-]+)*$")
@@ -158,12 +162,24 @@ jobs:
               except Exception as exc:
                   failures.append(str(exc))
 
-          # 3. Binary Geo/.srs assets: HTTP 200 & non-empty Content-Length
+          # 3. Binary Geo/.srs assets: HTTP 200 & non-empty payload (fallback to ranged GET if Content-Length absent)
           for u in sorted(binary_urls):
               try:
                   _, cl = fetch_with_retry(u, method="HEAD", timeout=15)
-                  if cl is not None and int(cl) < 100:
-                      failures.append(f"Binary asset suspiciously tiny ({cl} bytes): {u}")
+                  if cl is not None:
+                      if int(cl) < 100:
+                          failures.append(f"Binary asset suspiciously tiny ({cl} bytes): {u}")
+                  else:
+                      req = urllib.request.Request(
+                          u,
+                          headers={"User-Agent": "proxy-rules-hub-healthcheck/2.0", "Range": "bytes=0-255"},
+                          method="GET",
+                      )
+                      with urllib.request.urlopen(req, timeout=15) as r:
+                          assert r.status in (200, 206), f"HTTP {r.status} for {u}"
+                          sample = r.read(256)
+                          if len(sample) < 100:
+                              failures.append(f"Binary asset suspiciously tiny ({len(sample)} bytes read): {u}")
               except Exception as exc:
                   failures.append(str(exc))
 
@@ -227,6 +243,7 @@ jobs:
               git fetch origin main
               git reset --hard origin/main
               python3 -W error scripts/build.py
+              python3 -m unittest discover -s tests -v
               git add dist/
               if git diff --cached --quiet; then
                 echo "dist/ already up to date after sync with origin/main."

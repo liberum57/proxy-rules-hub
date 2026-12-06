@@ -49,32 +49,37 @@ proxy-rules-hub/
 
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
 1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
-2. 重新切换或刷新一次当前订阅即生效；自动兼容单节点、多节点、机场私有 `proxy-server-nameserver-policy`（安全保留 `system` / `dhcp://` / IPv6 与 `direct-nameserver-follow-policy`）及纯 `proxy-providers` 订阅（不硬编码 macOS 不兼容的 TUN `device` 与 `mtu`；自动过滤假节点与含小写 `hk-01`/`cn-01` 在内的 AI 封锁区且不误杀 `CN2` 与加拿大 `CAN` 节点）。
+2. 重新切换或刷新一次当前订阅即生效；自动兼容单节点、多节点、机场私有 `proxy-server-nameserver-policy`（安全保留 `system` / `dhcp://` / `ip:port` / IPv6 与 `direct-nameserver-follow-policy`，并将代理节点 DNS 强制归位 `#DIRECT`）及纯 `proxy-providers` 订阅（不硬编码 macOS 不兼容的 TUN `device` 与 `mtu`；TUN 自动放行 Tailscale `100.64.0.0/10` + `fd7a:115c:a1e0::/48` 并合并原排除项；纯 provider 场景 `AI 专用` 组过滤为空时强制 `empty-fallback: REJECT` 防回落 `DIRECT` 泄露；自动过滤假节点且不误杀 `大流量`/`0.5x流量`、过滤含小写 `hk-01`/`cn-01` 及 `PVG`/`PKX` 在内的 AI 封锁区且不误杀 `CN2`、`SHA256` 与加拿大 `CAN` 节点）。
 
 ### 2. OpenClash (Meta) / Clash Meta for Android (CMFA)（纯 YAML，不含 Stash）
 1. 使用 `dist/mihomo/override.yaml` 覆盖 `geodata-mode`、`geox-url`、`sniffer`、`dns`、`rules` 段。
 2. 确保主代理策略组名严格为大写 `PROXY`；若特殊机场含自定义 `proxy-server-nameserver-policy`，请合并保留。
+3. **IPv6 闭环提醒**：`override.yaml` 不接管 `tun:` 段，请在 OpenClash / CMFA 面板中启用 **Fake-IP + IPv6 TUN 接管**，否则 `IP-CIDR6,::/0,REJECT` 无法拦截双栈旁路 IPv6。
 
 ### 3. v2rayN（PC 双内核）与 v2rayNG（Android Xray 单内核）
 - **PC 端 v2rayN**：
   1. **Geo 与自动更新**：在设置中将 `geosite.dat` / `geoip.dat` 与 sing-box 规则集源指向 **`MetaCubeX/meta-rules-dat`**，**开启自动更新 Geo 文件**并手动更新一次。
   2. **导入路由**：复制 `dist/v2rayn/routing.json` → **设置 → 路由设置** → 新建规则集 → **从剪贴板导入规则** → 设为活动路由（域名策略保持 `IPIfNonMatch`，已移除会废掉 `geoip:cn` 的 `0-65535` 规则）。
-  3. **导入 0 泄露 DNS（必做）**：打开 **设置 → DNS 设置**，把 `dist/v2rayn/dns-xray.json` 贴进 Xray DNS、把 `dist/v2rayn/dns-singbox.json` 贴进 sing-box DNS。
-  - *提示*：若你的代理节点本身使用了被墙后缀（如 `*.workers.dev`），建议在 v2rayN 的 hosts 中预填其 IP 防止首次拨号解析超时。
+  3. **导入 0 泄露 DNS（必做）**：打开 **设置 → DNS 设置**，把 `dist/v2rayn/dns-xray.json` 贴进 Xray DNS、把 `dist/v2rayn/dns-singbox.json` 贴进 sing-box DNS（`dns-singbox.json` 已严格按 v2rayN `Rule4Sbox` 强类型使用数值 `query_type: [65, 64]` 与数组 `rule_set`）。
+     - **⚠️ TUN 模式必看**：v2rayN 区分 **普通 DNS（NormalDNS）** 与 **TUN DNS（TunDNS）** 两个输入框；若开启 TUN 模式，请务必在 **TUN DNS** 栏也同步粘贴对应 JSON，否则会回退到内置默认 DNS。
+     - **⚠️ 代理节点域名引导提示**：v2rayN 会把当前节点域名追加到自定义 Xray DNS 列表末尾，若你的代理节点自身使用了会命中 `geosite:geolocation-!cn` 或 `geosite:gfw` 的域名（不仅是 `*.workers.dev`，也包括 `*.cloudflare.com`、`*.amazonaws.com`、`*.duckdns.org`、`*.azure.com` 等），会被前段 `finalQuery: true` 截断引发引导死锁，请在 v2rayN 的 `hosts` 中预填节点 IP。
 - **Android 端 v2rayNG**（仅支持 Xray 单内核，无自定义 JSON DNS 贴入框）：
   1. 在 v2rayNG **设置 → 自定义规则 / 资产文件** 中更新为 `MetaCubeX/meta-rules-dat` 的 `geosite.dat` / `geoip.dat`，剪贴板导入 `dist/v2rayn/routing.json`。
   2. 在 v2rayNG 设置中将 **远程 DNS** 设为 `https://1.1.1.1/dns-query`、**国内 DNS** 设为 `https+local://223.5.5.5/dns-query`。
 
 ### 4. sing-box 1.12+/1.14+ 原生客户端（iOS SFI / Android SFA / GUI.for.SingBox / 软路由）
-- `dist/sing-box/route.json` 已完整包含 **0 泄露 `"dns"` + `"route"`**（无 `detour: "direct"` 崩溃、无废弃 `download_detour` / `independent_cache` 字段、屏蔽 Type 65 HTTPS/SVCB、精准 `protocol: "quic"` 拦截不伤 DTLS SSL-VPN、`.srs` 通过默认代理出站安全拉取）。直接合入你的主配置并确保 `outbounds` 含 `"proxy"` 和 `"direct"` 即可（若你的代理节点自身使用被墙/污染域名，建议在节点或 hosts 预填其 IP）。
+- `dist/sing-box/route.json` 已完整包含 **0 泄露 `"dns"` + `"route"`**（无 `detour: "direct"` 崩溃、无废弃 `download_detour` / `independent_cache` 字段、数值 `[65, 64]` 屏蔽 HTTPS/SVCB、精准 `protocol: "quic"` 拦截不伤 DTLS SSL-VPN）。
+- 直接合入你的主配置并确保 `outbounds` 含 `"proxy"` 和 `"direct"` 即可（若你的代理节点自身使用被墙/污染域名，建议在节点或 hosts 预填其 IP）。
+- **版本与出站提示**：请将 `"proxy"` 放在主配置 `outbounds` **首位**以确保远程 `.srs` 默认经代理拉取；若使用 **sing-box 1.14+**，可在主配置增加顶层 `http_clients` 并在 `route` 中设置 `default_http_client`（1.14 已废弃隐式默认客户端，计划 1.16 移除）。另 sing-box DNS 当前采用单主 DoH（`1.1.1.1` / `223.5.5.5`）无多上游竞速。
 
 ### 5. Shadowrocket（小火箭 iOS）
 - 将 `dist/shadowrocket/rules.conf` 发到 iPhone → 共享到 **Shadowrocket** → 底部「配置」点 `rules.conf` → **使用配置**，首页确认 **全局路由 = 配置**。
 - 确认小火箭「设置 → DNS」未手动覆写国内运营商 DNS，且 iOS 关闭「iCloud 私密中继」。
+- *提示*：因启用 `dns-direct-system = false` 彻底防泄露，少数依赖本地路由器 DHCP 的酒店 Captive 门户或内网 `*.lan` 域名若解析失败，可临时暂停小火箭完成认证或在 `[Host]` 写静态 IP。
 
 ### 6. Surge（iOS / macOS）与 Loon（iOS）
-- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 `[General]` 开启 `block-quic = all-proxy`、`ipv6 = true` 与纯 IP DoH）。
-- **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`），并按文件顶部注释在 Loon `[General]` 中同步配置纯 IP DoH、`ipv6 = true` 与 `disable-stun = true`。
+- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 Surge 5 `[General]` 开启 `block-quic = all-proxy`、`ipv6 = true`、`dns-server = 223.5.5.5, 119.29.29.29` 与 **`encrypted-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query`**）。
+- **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`），并按文件顶部注释在 Loon `[General]` 中同步配置纯 IP DoH、`ipv6 = true` 与 `disable-stun = true`；如需屏蔽 QUIC，请在 `[Proxy]` / `[Remote Proxy]` 节点或订阅参数中添加 `block-quic=true`。
 
 > **💡 长期免维护提示**：日常无需任何手动改动（上游规则每日自动更新）。只有偶尔发现漏网域名时才需要编辑 `custom.yaml` 并推送，CI 会秒级重建全部 9 份 `dist/` 产物；若后续希望主力客户端也能省去手工复制，可为本私有库生成一个仅具 `Contents: Read-only` 权限的 Fine-Grained PAT 用于主力客户端拉取 Raw 配置（绝不泄露任何节点密码或订阅链接）。
 

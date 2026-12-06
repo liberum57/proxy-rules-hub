@@ -21,8 +21,8 @@
   "rules": [
     {
       "query_type": [
-        "HTTPS",
-        "SVCB"
+        65,
+        64
       ],
       "action": "predefined",
       "rcode": "NOERROR"
@@ -78,7 +78,9 @@
       "server": "dns-remote"
     },
     {
-      "rule_set": "geosite-cn",
+      "rule_set": [
+        "geosite-cn"
+      ],
       "server": "dns-direct"
     }
   ],
