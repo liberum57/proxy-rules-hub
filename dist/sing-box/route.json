@@ -176,6 +176,12 @@
         "outbound": "direct"
       },
       {
+        "ip_cidr": [
+          "::/0"
+        ],
+        "action": "reject"
+      },
+      {
         "protocol": "quic",
         "action": "reject"
       }

@@ -79,7 +79,7 @@ CAPTIVE_DOMAINS = {
     "msftncsi.com",
 }
 
-# Permanent IETF RFC private/local CIDRs (inline with explicit no-resolve so clients never trigger local DNS)
+# Permanent IETF RFC private/local/loopback/multicast CIDRs (inline with explicit no-resolve)
 INLINE_PRIVATE_CIDRS = [
     ("IP-CIDR", "10.0.0.0/8"),
     ("IP-CIDR", "100.64.0.0/10"),
@@ -89,8 +89,10 @@ INLINE_PRIVATE_CIDRS = [
     ("IP-CIDR", "192.168.0.0/16"),
     ("IP-CIDR", "224.0.0.0/4"),
     ("IP-CIDR", "255.255.255.255/32"),
+    ("IP-CIDR6", "::1/128"),
     ("IP-CIDR6", "fc00::/7"),
     ("IP-CIDR6", "fe80::/10"),
+    ("IP-CIDR6", "ff00::/8"),
 ]
 
 
@@ -1062,10 +1064,11 @@ def build_singbox_full_dns_route(cfg):
                 ],
                 "outbound": "proxy",
             },
-            # [5] Domestic domains -> resolve unknown via dns-remote (0 leak) -> domestic IPs -> remaining QUIC reject -> final proxy
+            # [5] Domestic domains -> resolve unknown via dns-remote (ipv4_only, 0 leak) -> domestic IPs (v4+v6) -> block remaining overseas raw IPv6 & QUIC -> final proxy
             {"rule_set": "geosite-cn", "outbound": "direct"},
             {"action": "resolve", "strategy": "ipv4_only"},
             {"rule_set": "geoip-cn", "outbound": "direct"},
+            {"ip_cidr": ["::/0"], "action": "reject"},
             {"protocol": "quic", "action": "reject"},
         ]
     )
@@ -1189,7 +1192,7 @@ def build_shadowrocket_conf(cfg):
         "",
         "[General]",
         "bypass-system = true",
-        "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.1, localhost, *.local, *.lan",
+        "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.1, ::1, localhost, *.local, *.lan",
         "bypass-tun = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32",
         "hijack-dns = *:53",
         "dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query",

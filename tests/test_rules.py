@@ -104,11 +104,20 @@ class GeneratedDistRegressionTests(unittest.TestCase):
                     for tag in rs:
                         self.assertIn(tag, declared)
 
+        # Verify overseas raw IPv6 reject sits strictly after resolve(ipv4_only) and geoip-cn
+        route_rules = sb["route"]["rules"]
+        idx_resolve = next(i for i, r in enumerate(route_rules) if r.get("action") == "resolve")
+        idx_geoip_cn = next(i for i, r in enumerate(route_rules) if r.get("rule_set") == "geoip-cn")
+        idx_v6_reject = next(i for i, r in enumerate(route_rules) if r.get("ip_cidr") == ["::/0"] and r.get("action") == "reject")
+        self.assertLess(idx_resolve, idx_geoip_cn)
+        self.assertLess(idx_geoip_cn, idx_v6_reject)
+
     def test_v2rayn_p0_gates(self) -> None:
         v2r = json.loads(self._read("v2rayn/routing.json"))
         for r in v2r:
             self.assertNotEqual(r.get("port"), "0-65535", "port 0-65535 breaks geoip:cn!")
             self.assertFalse("domain" in r and "ip" in r, "Mixed domain+ip AND trap!")
+            self.assertNotIn("::/0", r.get("ip", []), "Do not put ::/0 in shared v2rayNG routing.json (breaks dual-stack Android without UseIPv4 DNS)")
 
         v2x = json.loads(self._read("v2rayn/dns-xray.json"))
         self.assertIs(v2x.get("disableFallbackIfMatch"), False)
@@ -221,6 +230,10 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             ipv6_reject_idx = txt.find("IP-CIDR6,::/0,REJECT,no-resolve")
             self.assertNotEqual(geoip_idx, -1, f"Missing GEOIP,CN in {rel}")
             self.assertNotEqual(ipv6_reject_idx, -1, f"Missing IP-CIDR6,::/0,REJECT in {rel}")
+            for req_v6 in ("IP-CIDR6,::1/128,DIRECT,no-resolve", "IP-CIDR6,fc00::/7,DIRECT,no-resolve", "IP-CIDR6,fe80::/10,DIRECT,no-resolve", "IP-CIDR6,ff00::/8,DIRECT,no-resolve"):
+                pos = txt.find(req_v6)
+                self.assertNotEqual(pos, -1, f"Missing {req_v6} in {rel}")
+                self.assertLess(pos, ipv6_reject_idx, f"{req_v6} must precede ::/0 reject in {rel}")
             self.assertGreater(
                 ipv6_reject_idx,
                 geoip_idx,
