@@ -7,34 +7,41 @@ on:
     paths:
       - "custom.yaml"
       - "scripts/build.py"
+      - "tests/**"
       - ".github/workflows/build.yml"
   pull_request:
     branches:
       - main
   schedule:
-    # 每周一北京时间 10:00 自动巡检上游规则链接存活性与纯域名不变式
-    - cron: "0 2 * * 1"
+    # 每周一北京时间 10:17（UTC 02:17，错开整点）自动巡检全部上游规则链接存活性与纯域名不变式
+    - cron: "17 2 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: write
+  issues: write
+
+concurrency:
+  group: build-proxy-rules
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Build all client configs (zero warnings)
         run: python3 -W error scripts/build.py
 
-      - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Gates
+      - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Suite
         run: |
           python3 -m json.tool dist/v2rayn/routing.json > /dev/null
           python3 -m json.tool dist/v2rayn/dns-xray.json > /dev/null
@@ -42,116 +49,76 @@ jobs:
           python3 -m json.tool dist/sing-box/route.json > /dev/null
           node --check dist/clash-verge/Script.js
           ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
-          python3 - <<'EOF'
-          import json, os
+          python3 -m unittest discover -s tests -v
 
-          # 1. Pure-IP DoH across all dist files (zero doh.pub hostname bootstrap)
-          for root, _, files in os.walk("dist"):
-              for fn in files:
-                  txt = open(os.path.join(root, fn), encoding="utf-8").read()
-                  assert "doh.pub" not in txt, f"Hostname DoH doh.pub found in {fn}"
-
-          # 2. sing-box P0 gates: NO detour: "direct", NO deprecated independent_cache/download_detour
-          for p in ("dist/sing-box/route.json", "dist/v2rayn/dns-singbox.json"):
-              raw = open(p, encoding="utf-8").read()
-              assert '"detour": "direct"' not in raw, f"Fatal detour:direct in {p}"
-              assert '"independent_cache"' not in raw, f"Deprecated independent_cache in {p}"
-              assert '"download_detour"' not in raw, f"Deprecated download_detour in {p}"
-          sb = json.load(open("dist/sing-box/route.json", encoding="utf-8"))
-          assert sb["dns"]["final"] == "dns-remote"
-          assert sb["dns"]["strategy"] == "ipv4_only"
-          assert sb["dns"]["rules"][0]["action"] == "predefined"
-          declared = {x["tag"] for x in sb["route"]["rule_set"]}
-          for section in (sb["dns"]["rules"], sb["route"]["rules"]):
-              for r in section:
-                  rs = r.get("rule_set")
-                  if isinstance(rs, str): assert rs in declared, f"Undeclared tag {rs}"
-                  elif isinstance(rs, list):
-                      for t in rs: assert t in declared, f"Undeclared tag {t}"
-
-          # 3. v2rayN P0 gates: NO port 0-65535 catch-all, strict Xray DNS anti-leak fields
-          v2r = json.load(open("dist/v2rayn/routing.json", encoding="utf-8"))
-          for r in v2r:
-              assert r.get("port") != "0-65535", "port 0-65535 breaks geoip:cn!"
-              assert not ("domain" in r and "ip" in r), "Mixed domain+ip AND trap!"
-          v2x = json.load(open("dist/v2rayn/dns-xray.json", encoding="utf-8"))
-          assert v2x.get("disableFallbackIfMatch") is False, "Must be False so geosite:cn expectedIPs can fall back to 1.1.1.1/8.8.8.8"
-          assert v2x.get("queryStrategy") == "UseIPv4"
-          dict_servers = [s for s in v2x["servers"] if isinstance(s, dict)]
-          str_servers = [s for s in v2x["servers"] if isinstance(s, str)]
-          assert str_servers == ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]
-          for s in dict_servers:
-              assert s.get("skipFallback") is True, f"Missing skipFallback in {s}"
-          # Private, final overseas (8.8.8.8), and @cn must terminate with finalQuery=True; geosite:cn keeps fallback open
-          assert dict_servers[0].get("finalQuery") is True
-          assert dict_servers[2].get("finalQuery") is True
-          assert dict_servers[3].get("finalQuery") is True
-          assert dict_servers[4].get("expectedIPs") == ["geoip:cn"] and not dict_servers[4].get("finalQuery")
-
-          # 4. Clash Verge Script.js & Mihomo override.yaml P0 gates
-          js = open("dist/clash-verge/Script.js", encoding="utf-8").read()
-          assert "proxy-server-nameserver-policy" in js
-          assert "exclude-filter" in js
-          assert "policyKeyMatchesProxyServer" in js
-          assert "(?-i:" in js
-          # Mihomo splits comma-separated geosite: keys as geosite tags; never mix geosite: with +. domain wildcards
-          for mp in ("dist/clash-verge/Script.js", "dist/mihomo/override.yaml"):
-              mtxt = open(mp, encoding="utf-8").read()
-              assert "geosite:private,+." not in mtxt, f"Mixed geosite and +. wildcard in {mp}"
-
-          # 5. Shadowrocket / Surge / Loon P0 gates
-          sr = open("dist/shadowrocket/rules.conf", encoding="utf-8").read()
-          assert "hijack-dns = *:53" in sr
-          assert "https://1.1.1.1/dns-query#proxy" in sr
-          assert "ipv6 = true" in sr
-          assert "IP-CIDR6,::/0,REJECT,no-resolve" in sr
-          sg = open("dist/surge/rules-snippet.conf", encoding="utf-8").read()
-          assert "FINAL,PROXY,dns-failed" in sg
-          assert "REJECT-NO-DROP" in sg
-          ln = open("dist/loon/rules-snippet.conf", encoding="utf-8").read()
-          assert "[Remote Rule]" in ln
-          assert not any(l.strip().startswith("DOMAIN-SET,") for l in ln.splitlines())
-          for path in ("dist/shadowrocket/rules.conf", "dist/surge/rules-snippet.conf", "dist/loon/rules-snippet.conf"):
-              for i, line in enumerate(open(path, encoding="utf-8"), 1):
-                  s = line.strip()
-                  if s.startswith(("IP-CIDR,", "IP-CIDR6,", "GEOIP,")):
-                      assert s.endswith(",no-resolve"), f"Missing no-resolve at {path}:{i}: {s}"
-                  assert "geoip/classical/private.list" not in s, f"Unprotected remote geoip list in {path}:{i}"
-          print("All P0 anti-leak & schema regression gates PASSED!")
-          EOF
-
-      - name: Weekly upstream URL health & pure-domain check
+      - name: Weekly upstream URL health & pure-domain check (all 24 URLs)
+        id: health
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           python3 - <<'EOF'
-          import re, urllib.request
+          import os, re, time, urllib.request
+
+          def fetch_with_retry(url, method="GET", timeout=20, attempts=3):
+              last_exc = None
+              for attempt in range(1, attempts + 1):
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "curl/8.0"}, method=method)
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          assert r.status == 200, f"HTTP {r.status} for {url}"
+                          return r.read().decode("utf-8", "ignore") if method == "GET" else ""
+                  except Exception as exc:
+                      last_exc = exc
+                      if attempt < attempts:
+                          time.sleep(attempt * 2)
+              raise RuntimeError(f"Failed {url} after {attempts} attempts: {last_exc}")
+
           apple_urls = set()
-          srs_urls = set()
+          binary_urls = set()
           for p in ("dist/shadowrocket/rules.conf", "dist/surge/rules-snippet.conf", "dist/loon/rules-snippet.conf"):
               txt = open(p, encoding="utf-8").read()
               for u in re.findall(r"https://[^\s,\"']+", txt):
                   if "dns-query" not in u:
                       apple_urls.add(u)
-          for u in re.findall(r"https://[^\s,\"']+", open("dist/sing-box/route.json", encoding="utf-8").read()):
-              if "dns-query" not in u:
-                  srs_urls.add(u)
+          for p in ("dist/sing-box/route.json", "dist/mihomo/override.yaml"):
+              txt = open(p, encoding="utf-8").read()
+              for u in re.findall(r"https://[^\s,\"']+", txt):
+                  if "dns-query" not in u and "gstatic" not in u:
+                      binary_urls.add(u)
+
+          failures = []
           for u in sorted(apple_urls):
-              req = urllib.request.Request(u, headers={"User-Agent": "curl/8.0"})
-              with urllib.request.urlopen(req, timeout=20) as r:
-                  assert r.status == 200, f"HTTP {r.status} for {u}"
-                  body = r.read().decode("utf-8", "ignore")
-              for line in body.splitlines():
-                  s = line.strip()
-                  if not s or s.startswith("#"):
-                      continue
-                  assert not s.startswith(("DOMAIN-REGEX,", "IP-CIDR,", "IP-CIDR6,", "IP-ASN,", "GEOIP,")), (
-                      f"Forbidden rule type in {u}: {s}"
-                  )
-          for u in sorted(srs_urls):
-              req = urllib.request.Request(u, headers={"User-Agent": "curl/8.0"}, method="HEAD")
-              with urllib.request.urlopen(req, timeout=15) as r:
-                  assert r.status == 200, f"HTTP {r.status} for {u}"
-          print(f"Verified {len(apple_urls)} pure-domain rule lists + {len(srs_urls)} .srs binaries: all HTTP 200 & clean!")
+              try:
+                  body = fetch_with_retry(u, method="GET", timeout=20)
+                  for line in body.splitlines():
+                      s = line.strip()
+                      if not s or s.startswith("#"):
+                          continue
+                      if s.startswith(("DOMAIN-REGEX,", "IP-CIDR,", "IP-CIDR6,", "IP-ASN,", "GEOIP,")):
+                          failures.append(f"Forbidden rule type in {u}: {s}")
+                          break
+              except Exception as exc:
+                  failures.append(str(exc))
+
+          for u in sorted(binary_urls):
+              try:
+                  fetch_with_retry(u, method="HEAD", timeout=15)
+              except Exception as exc:
+                  failures.append(str(exc))
+
+          gh_out = os.environ.get("GITHUB_OUTPUT", "").strip()
+          if failures:
+              summary = " | ".join(failures[:5]).replace("\n", " ").replace("\r", " ")
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as fh:
+                      fh.write(f"health_summary={summary}\n")
+              for f_msg in failures:
+                  print(f"::error title=Upstream Rule Check Failed::{f_msg}")
+              raise SystemExit(1)
+
+          print(
+              f"Verified {len(apple_urls)} pure-domain rule lists + {len(binary_urls)} binary Geo/.srs assets: "
+              "all HTTP 200 & clean!"
+          )
           EOF
 
       - name: Commit updated dist/ if changed
@@ -162,7 +129,53 @@ jobs:
           git add dist/
           if ! git diff --cached --quiet; then
             git commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
-            git push
+            for attempt in 1 2 3; do
+              git pull --rebase --autostash && git push && break
+              if [ "$attempt" -eq 3 ]; then
+                echo "git push failed after 3 attempts" >&2
+                exit 1
+              fi
+              echo "git push attempt ${attempt} failed; retrying in $((attempt * 5))s..."
+              sleep $((attempt * 5))
+            done
           else
             echo "No changes in dist/."
+          fi
+
+      - name: Manage upstream health alert issue
+        if: always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+          HEALTH_OUTCOME: ${{ steps.health.outcome }}
+          HEALTH_SUMMARY: ${{ steps.health.outputs.health_summary }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ALERT_TITLE="[Alert] Proxy Rules Upstream Check Failed"
+          EXISTING_NUM=$(gh issue list --state open --limit 50 --json number,title --jq ".[] | select(.title == \"${ALERT_TITLE}\") | .number" | head -n 1 || true)
+
+          if [ "${JOB_STATUS}" != "success" ] || [ "${HEALTH_OUTCOME}" != "success" ]; then
+            BODY=$(cat <<EOF
+          Automated weekly upstream rule health check failed on $(date -u +'%Y-%m-%d %H:%M UTC').
+
+          - **Job status:** \`${JOB_STATUS}\`
+          - **Health check outcome:** \`${HEALTH_OUTCOME}\`
+          - **Details:** ${HEALTH_SUMMARY:-See workflow logs for full traceback.}
+          - **Workflow run:** ${RUN_URL}
+
+          > To switch CDN mirror or replace a broken upstream list, edit \`JSDELIVR_HOST\` or \`APPLE_RULES_URLS\` in \`scripts/build.py\`. This issue will automatically close once checks pass again.
+          EOF
+          )
+            if [ -n "${EXISTING_NUM}" ]; then
+              gh issue edit "${EXISTING_NUM}" --body "${BODY}"
+              echo "Updated existing alert issue #${EXISTING_NUM}."
+            else
+              gh issue create --title "${ALERT_TITLE}" --body "${BODY}"
+              echo "Created new alert issue."
+            fi
+          elif [ -n "${EXISTING_NUM}" ]; then
+            gh issue close "${EXISTING_NUM}" --comment "All upstream rule lists and P0 anti-leak checks passed on $(date -u +'%Y-%m-%d %H:%M UTC') (${RUN_URL}). Automatically closing alert."
+            echo "Closed recovered alert issue #${EXISTING_NUM}."
+          else
+            echo "All upstream URLs healthy; no alert issue open."
           fi

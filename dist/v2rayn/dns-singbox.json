@@ -54,7 +54,10 @@
     },
     {
       "domain_suffix": [
-        "nexusedgeio.com"
+        "nexusedgeio.com",
+        "bytevcloudapi.com",
+        "bytevcloudvod.com",
+        "byteicdn.com"
       ],
       "server": "dns-direct"
     },

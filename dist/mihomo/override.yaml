@@ -14,10 +14,10 @@ geodata-mode: true
 geo-auto-update: true
 geo-update-interval: 24
 geox-url:
-  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
-  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
-  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
-  asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"
+  geoip: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  mmdb: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+  asn: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"
 profile:
   store-selected: true
   store-fake-ip: true
@@ -78,6 +78,9 @@ dns:
     - "+.msftconnecttest.com"
     - "+.msftncsi.com"
     - "+.nexusedgeio.com"
+    - "+.bytevcloudapi.com"
+    - "+.bytevcloudvod.com"
+    - "+.byteicdn.com"
   default-nameserver:
     - 223.5.5.5
     - 119.29.29.29
@@ -99,7 +102,7 @@ dns:
     "+.ms,+.steamusercontent.com,+.guzzoni.apple.com,+.configuration.ls.apple.com,+.webpubsub.azure.com":
       - "https://1.1.1.1/dns-query#PROXY"
       - "https://8.8.8.8/dns-query#PROXY"
-    "+.nexusedgeio.com":
+    "+.nexusedgeio.com,+.bytevcloudapi.com,+.bytevcloudvod.com,+.byteicdn.com":
       - "https://223.5.5.5/dns-query#DIRECT"
       - "https://1.12.12.12/dns-query#DIRECT"
     "geosite:category-games@cn,microsoft@cn,apple@cn":
@@ -113,10 +116,9 @@ dns:
       - "https://1.12.12.12/dns-query#DIRECT"
 
 rules:
-  # [1] 局域网与私有地址直连 + 公网 IPv6 闭环拦截
+  # [1] 局域网与私有地址直连
   - GEOSITE,private,DIRECT
   - GEOIP,private,DIRECT,no-resolve
-  - IP-CIDR6,::/0,REJECT,no-resolve
   # [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn）
   - DOMAIN-SUFFIX,ms,PROXY
   - DOMAIN-SUFFIX,steamusercontent.com,PROXY
@@ -128,6 +130,9 @@ rules:
   - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
   - DOMAIN-SUFFIX,msftncsi.com,DIRECT
   - DOMAIN-SUFFIX,nexusedgeio.com,DIRECT
+  - DOMAIN-SUFFIX,bytevcloudapi.com,DIRECT
+  - DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT
+  - DOMAIN-SUFFIX,byteicdn.com,DIRECT
   # [3] 微软 / 苹果 / Steam 国内 CDN 直连
   - GEOSITE,category-games@cn,DIRECT
   - GEOSITE,microsoft@cn,DIRECT
@@ -137,9 +142,10 @@ rules:
   - GEOSITE,category-ai-!cn,PROXY
   - GEOSITE,gfw,PROXY
   - GEOSITE,geolocation-!cn,PROXY
-  # [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）
+  # [5] 国内域名 & 国内 IP 直连（含国内 IPv6 裸连；未收录域名由 #PROXY DNS 解析，0 泄露）
   - GEOSITE,cn,DIRECT
   - GEOIP,CN,DIRECT
-  # [6] 其余未知海外流量 QUIC 拦截 + 最终兜底代理
+  # [6] 拦截剩余海外裸 IPv6 + 拦截剩余海外 QUIC + 最终兜底代理
+  - IP-CIDR6,::/0,REJECT,no-resolve
   - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"
   - MATCH,PROXY

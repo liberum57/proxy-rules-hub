@@ -11,6 +11,12 @@ Reads custom.yaml and generates synchronized, zero-DNS-leak configs for 7 ecosys
   5. Shadowrocket (iOS)                       -> dist/shadowrocket/rules.conf
   6. Surge ([Rule] drop-in snippet)           -> dist/surge/rules-snippet.conf
   7. Loon ([Rule] + [Remote Rule] snippet)    -> dist/loon/rules-snippet.conf
+
+Maintenance Map (where to look years from now):
+  - Add/remove direct/proxy/reject domains -> edit `custom.yaml` only, then run `python scripts/build.py`
+  - Change CDN mirror across all 7 clients -> edit `JSDELIVR_HOST` below (single source of truth)
+  - Update an upstream rule list URL       -> edit `GEOX_URLS` / `SINGBOX_SRS_URLS` / `APPLE_RULES_URLS` below
+  - Run offline anti-leak regression tests -> `python -m unittest discover -s tests -v`
 """
 
 import json
@@ -20,6 +26,48 @@ import re
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CUSTOM_YAML = os.path.join(ROOT, "custom.yaml")
 DIST_DIR = os.path.join(ROOT, "dist")
+
+# Official jsDelivr primary CDN host (single source of truth for all 7 ecosystems;
+# avoids unofficial testingcf alias WAF/403 flakes & future deprecation).
+JSDELIVR_HOST = "cdn.jsdelivr.net"
+
+
+def jsd(path):
+    return f"https://{JSDELIVR_HOST}/gh/{path}"
+
+
+GEOX_URLS = {
+    "geoip": jsd("MetaCubeX/meta-rules-dat@release/geoip.dat"),
+    "geosite": jsd("MetaCubeX/meta-rules-dat@release/geosite.dat"),
+    "mmdb": jsd("MetaCubeX/meta-rules-dat@release/country.mmdb"),
+    "asn": jsd("MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"),
+}
+
+SINGBOX_SRS_URLS = [
+    ("geosite-private", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/private.srs")),
+    ("geosite-category-games@cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/category-games@cn.srs")),
+    ("geosite-microsoft@cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/microsoft@cn.srs")),
+    ("geosite-apple@cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/apple@cn.srs")),
+    ("geosite-category-ai-!cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/category-ai-!cn.srs")),
+    ("geosite-gfw", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/gfw.srs")),
+    ("geosite-geolocation-!cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/geolocation-!cn.srs")),
+    ("geosite-cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geosite/cn.srs")),
+    ("geoip-cn", jsd("MetaCubeX/meta-rules-dat@sing/geo/geoip/cn.srs")),
+]
+
+APPLE_RULES_URLS = {
+    "private": jsd("Loyalsoldier/surge-rules@release/ruleset/private.txt"),
+    "game_cn": jsd("blackmatrix7/ios_rule_script@master/rule/Surge/Game/GameDownloadCN/GameDownloadCN.list"),
+    "steam_cn": jsd("blackmatrix7/ios_rule_script@master/rule/Surge/SteamCN/SteamCN.list"),
+    "microsoft_cn": jsd("MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list"),
+    "apple_cn": jsd("MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list"),
+    "ai": jsd("Repcz/Tool@X/Surge/Rules/AI.list"),
+    "gfw": jsd("Loyalsoldier/surge-rules@release/ruleset/gfw.txt"),
+    "proxy_domain_set": jsd("Loyalsoldier/surge-rules@release/proxy.txt"),
+    "proxy_ruleset": jsd("Loyalsoldier/surge-rules@release/ruleset/proxy.txt"),
+    "direct_domain_set": jsd("Loyalsoldier/surge-rules@release/direct.txt"),
+    "direct_ruleset": jsd("Loyalsoldier/surge-rules@release/ruleset/direct.txt"),
+}
 
 VALID_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
 
@@ -142,10 +190,9 @@ def build_clash_verge_script(cfg):
     quic_overseas_rule = get_mihomo_quic_overseas_rule()
 
     rules_js_lines = [
-        '    // [1] 局域网与私有地址直连 + TUN 内部公网 IPv6 闭环拦截（防止双栈/5G 物理网卡 IPv6 旁路泄露）',
+        '    // [1] 局域网与私有地址直连（公网海外 IPv6 在 GEOIP,CN 之后统一拦截，既不误杀国内 PCDN/HTTPDNS 的 IPv6，又 0 海外泄露）',
         '    "GEOSITE,private,DIRECT",',
         '    "GEOIP,private,DIRECT,no-resolve",',
-        '    "IP-CIDR6,::/0,REJECT,no-resolve",',
     ]
     if reject_domains or proxy_domains or direct_domains:
         rules_js_lines.append('')
@@ -170,11 +217,12 @@ def build_clash_verge_script(cfg):
         '    "GEOSITE,gfw,PROXY",',
         '    "GEOSITE,geolocation-!cn,PROXY",',
         '',
-        '    // [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）',
+        '    // [5] 国内域名 & 国内 IP 直连（含国内 IPv6 裸连；未收录域名由 #PROXY DNS 解析，0 泄露）',
         '    "GEOSITE,cn,DIRECT",',
         '    "GEOIP,CN,DIRECT",',
         '',
-        '    // [6] 其余未收录海外流量的 QUIC 拦截 + 最终兜底代理（明天新出的 AI 也零漏网）',
+        '    // [6] 拦截剩余海外裸 IPv6 + 拦截剩余海外 QUIC + 最终兜底代理（明天新出的 AI 也零漏网）',
+        '    "IP-CIDR6,::/0,REJECT,no-resolve",',
         '    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",',
         '    "MATCH,PROXY",',
     ])
@@ -204,9 +252,9 @@ const INFO_NODE_PATTERN =
   "剩余|流量|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\\\s*reset|reset\\\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜，含 IATA 三字码与英文全称）
+// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜，含 IATA 三字码与英文全称；CN 排除 CN2 优质线路防误杀）
 const AI_BLOCKED_STRICT_PATTERN =
-  "香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKG|HKT|HKBN|MO|MFM|RU|MOW|SVO|LED|CN|PEK|SHA|CAN|SZX|CTU|BY|IR|KP)(?:[^A-Za-z]|$)";
+  "香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKG|HKT|HKBN|MO|MFM|RU|MOW|SVO|LED|PEK|SHA|CAN|SZX|CTU|BY|IR|KP)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])CN(?:[^A-Za-z2]|$)";
 const AI_BLOCKED_EN_PATTERN =
   "hong\\\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran";
 const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
@@ -402,10 +450,10 @@ function main(config, profileName) {{
   config["geo-auto-update"] = true;
   config["geo-update-interval"] = 24;
   config["geox-url"] = {{
-    geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
-    geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
-    mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
-    asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
+    geoip: "{GEOX_URLS['geoip']}",
+    geosite: "{GEOX_URLS['geosite']}",
+    mmdb: "{GEOX_URLS['mmdb']}",
+    asn: "{GEOX_URLS['asn']}",
   }};
   config["profile"] = {{
     "store-selected": true,
@@ -501,7 +549,7 @@ function main(config, profileName) {{
     delete config["hosts"];
   }}
 
-  // 6c. 构建严格有序的 nameserver-policy（注意：Mihomo 中 geosite: 键不能与 +. 域名混在同一个逗号键里）
+  // 6c. 构建 nameserver-policy（注：Mihomo 底层 map 不保证同级 geosite 顺序，重叠域名由下方 respect-rules: true 与有序 rules 兜底保障 0 泄露；geosite: 键绝不与 +. 混写）
   const nameserverPolicy = {{}};
   // [1] 局域网 / Tailscale / Captive Wi-Fi 门户探测 -> 本地系统 DHCP DNS（仅此纯内网/门户集合，0 海外泄露）
   nameserverPolicy["geosite:private"] = ["system"];
@@ -578,10 +626,10 @@ def build_mihomo_override_yaml(cfg):
         "geo-auto-update: true",
         "geo-update-interval: 24",
         "geox-url:",
-        '  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"',
-        '  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"',
-        '  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"',
-        '  asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"',
+        f'  geoip: "{GEOX_URLS["geoip"]}"',
+        f'  geosite: "{GEOX_URLS["geosite"]}"',
+        f'  mmdb: "{GEOX_URLS["mmdb"]}"',
+        f'  asn: "{GEOX_URLS["asn"]}"',
         "profile:",
         "  store-selected: true",
         "  store-fake-ip: true",
@@ -662,10 +710,9 @@ def build_mihomo_override_yaml(cfg):
         '      - "https://1.12.12.12/dns-query#DIRECT"',
         "",
         "rules:",
-        "  # [1] 局域网与私有地址直连 + 公网 IPv6 闭环拦截",
+        "  # [1] 局域网与私有地址直连",
         "  - GEOSITE,private,DIRECT",
         "  - GEOIP,private,DIRECT,no-resolve",
-        "  - IP-CIDR6,::/0,REJECT,no-resolve",
     ])
     if reject_domains or proxy_domains or direct_domains:
         lines.append("  # [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn）")
@@ -685,10 +732,11 @@ def build_mihomo_override_yaml(cfg):
         "  - GEOSITE,category-ai-!cn,PROXY",
         "  - GEOSITE,gfw,PROXY",
         "  - GEOSITE,geolocation-!cn,PROXY",
-        "  # [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）",
+        "  # [5] 国内域名 & 国内 IP 直连（含国内 IPv6 裸连；未收录域名由 #PROXY DNS 解析，0 泄露）",
         "  - GEOSITE,cn,DIRECT",
         "  - GEOIP,CN,DIRECT",
-        "  # [6] 其余未知海外流量 QUIC 拦截 + 最终兜底代理",
+        "  # [6] 拦截剩余海外裸 IPv6 + 拦截剩余海外 QUIC + 最终兜底代理",
+        "  - IP-CIDR6,::/0,REJECT,no-resolve",
         '  - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"',
         "  - MATCH,PROXY",
         "",
@@ -1022,18 +1070,7 @@ def build_singbox_full_dns_route(cfg):
         ]
     )
 
-    srs_base = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing"
-    rule_sets = [
-        ("geosite-private", f"{srs_base}/geo/geosite/private.srs"),
-        ("geosite-category-games@cn", f"{srs_base}/geo/geosite/category-games@cn.srs"),
-        ("geosite-microsoft@cn", f"{srs_base}/geo/geosite/microsoft@cn.srs"),
-        ("geosite-apple@cn", f"{srs_base}/geo/geosite/apple@cn.srs"),
-        ("geosite-category-ai-!cn", f"{srs_base}/geo/geosite/category-ai-!cn.srs"),
-        ("geosite-gfw", f"{srs_base}/geo/geosite/gfw.srs"),
-        ("geosite-geolocation-!cn", f"{srs_base}/geo/geosite/geolocation-!cn.srs"),
-        ("geosite-cn", f"{srs_base}/geo/geosite/cn.srs"),
-        ("geoip-cn", f"{srs_base}/geo/geoip/cn.srs"),
-    ]
+    rule_sets = SINGBOX_SRS_URLS
 
     doc = {
         "dns": build_singbox_dns_obj(cfg),
@@ -1065,15 +1102,14 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
 
     lines = [
         "[Rule]",
-        "# [1] 局域网与私有地址直连（全部显式内联 no-resolve）+ 公网 IPv6 闭环拦截（防止双栈/5G 旁路泄露）",
-        "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/private.txt,DIRECT",
+        "# [1] 局域网与私有地址直连（全部显式内联 no-resolve）",
+        f"RULE-SET,{APPLE_RULES_URLS['private']},DIRECT",
     ]
     lines.extend(inline_priv)
-    lines.append("IP-CIDR6,::/0,REJECT,no-resolve")
 
     if reject_lines or proxy_lines or direct_lines:
         lines.append("")
-        lines.append("# [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn，覆盖 Steam 创意工坊 / Apple AI / .ms / ChatGPT WebPubSub）")
+        lines.append("# [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn，覆盖 Steam 创意工坊 / Apple AI / .ms / 字节火山视频域等）")
         lines.extend(reject_lines)
         lines.extend(proxy_lines)
         lines.extend(direct_lines)
@@ -1082,26 +1118,29 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
         [
             "",
             "# [3] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 直连（位于自定义规则之后，0 DOMAIN-REGEX、0 隐藏 IP 规则）",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Surge/Game/GameDownloadCN/GameDownloadCN.list,DIRECT",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Surge/SteamCN/SteamCN.list,DIRECT",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list,DIRECT",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list,DIRECT",
+            f"RULE-SET,{APPLE_RULES_URLS['game_cn']},DIRECT",
+            f"RULE-SET,{APPLE_RULES_URLS['steam_cn']},DIRECT",
+            f"RULE-SET,{APPLE_RULES_URLS['microsoft_cn']},DIRECT",
+            f"RULE-SET,{APPLE_RULES_URLS['apple_cn']},DIRECT",
             "",
             "# [4] 海外 AI / GFW / 非中国域名优先（0 DOMAIN-REGEX 原生 Surge 语法；已实测 gfw.txt 含 135 条 proxy.txt 未收录域名故保留）",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/Repcz/Tool@X/Surge/Rules/AI.list,PROXY",
-            "RULE-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/gfw.txt,PROXY",
-            "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/proxy.txt,PROXY",
+            f"RULE-SET,{APPLE_RULES_URLS['ai']},PROXY",
+            f"RULE-SET,{APPLE_RULES_URLS['gfw']},PROXY",
+            f"DOMAIN-SET,{APPLE_RULES_URLS['proxy_domain_set']},PROXY",
             "",
-            "# [5] 国内域名（低内存 DOMAIN-SET）& 国内 IP 直连（no-resolve 彻底防止未知海外域名触发本地 DNS 泄露）",
-            "DOMAIN-SET,https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/direct.txt,DIRECT",
+            "# [5] 国内域名（低内存 DOMAIN-SET）& 国内 IP 直连（含国内视频 PCDN/HTTPDNS 裸 IPv6；no-resolve 防止未知海外域名触发本地 DNS 泄露）",
+            f"DOMAIN-SET,{APPLE_RULES_URLS['direct_domain_set']},DIRECT",
             "GEOIP,CN,DIRECT,no-resolve",
+            "",
+            "# [5b] 拦截剩余海外裸 IPv6（位于 GEOIP,CN 之后：放行国内 IPv6 直连，同时 100% 封堵海外 5G 双栈旁路泄露）",
+            "IP-CIDR6,::/0,REJECT,no-resolve",
         ]
     )
     if include_overseas_quic_reject:
         lines.extend(
             [
                 "",
-                "# [5b] 仅拦截剩余海外流量的 QUIC (UDP 443) 强制回退 TCP（不误伤国内 QUIC）",
+                "# [5c] 拦截剩余未知海外流量的 QUIC (UDP 443) 强制回退 TCP（已知海外流量请在 [General] 配合 block-quic = all-proxy）",
                 "AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT-NO-DROP",
             ]
         )
@@ -1177,8 +1216,9 @@ def build_surge_snippet(cfg):
     parts = [
         "# Surge 专用 [Rule] 规则段（0 DNS / 0 IPv6 泄露加固版，直接替换你 Surge 配置中的 [Rule] 区）",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
-        "# 说明：主策略组名需为 PROXY；建议 [General] 中启用纯 IP DoH 与海外 QUIC 拦截：",
+        "# 说明：主策略组名需为 PROXY；推荐在 Surge [General] 中启用：",
         "#   dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query",
+        "#   ipv6 = true",
         "#   block-quic = all-proxy",
         "",
     ]
@@ -1201,10 +1241,9 @@ def build_loon_snippet(cfg):
         "# 注意：Loon 优先匹配 [Rule] 中的本地自定义规则，再按顺序匹配 [Remote Rule]，最后执行 FINAL。",
         "",
         "[Rule]",
-        "# [1] 局域网与私有地址直连（全部显式内联 no-resolve）+ 公网 IPv6 闭环拦截",
+        "# [1] 局域网与私有地址直连（全部显式内联 no-resolve）",
     ]
     parts.extend(inline_priv)
-    parts.append("IP-CIDR6,::/0,REJECT,no-resolve")
 
     if reject_lines or proxy_lines or direct_lines:
         parts.append("")
@@ -1216,21 +1255,22 @@ def build_loon_snippet(cfg):
     parts.extend(
         [
             "",
-            "# [5b] 国内 IP 直连（no-resolve 防止触发本地 DNS 泄露）+ 最终兜底走代理",
+            "# [5b] 国内 IP 直连（含国内 IPv6 裸连；no-resolve 防止触发本地 DNS 泄露）+ 拦截剩余海外裸 IPv6 + 最终兜底走代理",
             "GEOIP,CN,DIRECT,no-resolve",
+            "IP-CIDR6,::/0,REJECT,no-resolve",
             "FINAL,PROXY",
             "",
             "[Remote Rule]",
             "# 按自上而下顺序匹配（0 DOMAIN-REGEX、0 隐藏 IP 规则）：私有域名 -> 海外大厂国内 CDN -> 海外 AI / GFW / 海外域名 -> 国内域名",
-            "https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/private.txt, policy=DIRECT, tag=Private-Domains, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Surge/Game/GameDownloadCN/GameDownloadCN.list, policy=DIRECT, tag=GameDownload-CN, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/blackmatrix7/ios_rule_script@master/rule/Surge/SteamCN/SteamCN.list, policy=DIRECT, tag=Steam-CN, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list, policy=DIRECT, tag=Microsoft-CN, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list, policy=DIRECT, tag=Apple-CN, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/Repcz/Tool@X/Surge/Rules/AI.list, policy=PROXY, tag=AI-Overseas, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/gfw.txt, policy=PROXY, tag=GFW, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/proxy.txt, policy=PROXY, tag=Proxy-Domains, enabled=true",
-            "https://testingcf.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/ruleset/direct.txt, policy=DIRECT, tag=Direct-CN, enabled=true",
+            f"{APPLE_RULES_URLS['private']}, policy=DIRECT, tag=Private-Domains, enabled=true",
+            f"{APPLE_RULES_URLS['game_cn']}, policy=DIRECT, tag=GameDownload-CN, enabled=true",
+            f"{APPLE_RULES_URLS['steam_cn']}, policy=DIRECT, tag=Steam-CN, enabled=true",
+            f"{APPLE_RULES_URLS['microsoft_cn']}, policy=DIRECT, tag=Microsoft-CN, enabled=true",
+            f"{APPLE_RULES_URLS['apple_cn']}, policy=DIRECT, tag=Apple-CN, enabled=true",
+            f"{APPLE_RULES_URLS['ai']}, policy=PROXY, tag=AI-Overseas, enabled=true",
+            f"{APPLE_RULES_URLS['gfw']}, policy=PROXY, tag=GFW, enabled=true",
+            f"{APPLE_RULES_URLS['proxy_ruleset']}, policy=PROXY, tag=Proxy-Domains, enabled=true",
+            f"{APPLE_RULES_URLS['direct_ruleset']}, policy=DIRECT, tag=Direct-CN, enabled=true",
             "",
         ]
     )

@@ -49,7 +49,10 @@
         "geosite:category-games@cn",
         "geosite:microsoft@cn",
         "geosite:apple@cn",
-        "domain:nexusedgeio.com"
+        "domain:nexusedgeio.com",
+        "domain:bytevcloudapi.com",
+        "domain:bytevcloudvod.com",
+        "domain:byteicdn.com"
       ],
       "skipFallback": true,
       "finalQuery": true

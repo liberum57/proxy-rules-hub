@@ -38,7 +38,10 @@
       "domain:connectivitycheck.platform.hicloud.com",
       "domain:msftconnecttest.com",
       "domain:msftncsi.com",
-      "domain:nexusedgeio.com"
+      "domain:nexusedgeio.com",
+      "domain:bytevcloudapi.com",
+      "domain:bytevcloudvod.com",
+      "domain:byteicdn.com"
     ],
     "enabled": true,
     "remarks": "2c. 自定义直连域名（Captive 联网探测与国内小众 PCDN）"

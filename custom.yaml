@@ -16,13 +16,16 @@
 # ⚠️ 安全提示：此仓库仅存放纯分流规则，切勿写入任何节点密码、UUID 或机场订阅链接！
 # ============================================================
 
-# 强制直连的域名后缀（局域网/Captive 联网探测/国内小众 PCDN）
+# 强制直连的域名后缀（局域网/Captive 联网探测/国内小众视频 CDN 与 PCDN）
 direct_domains:
   - captive.apple.com
   - connectivitycheck.platform.hicloud.com
   - msftconnecttest.com
   - msftncsi.com
   - nexusedgeio.com
+  - bytevcloudapi.com
+  - bytevcloudvod.com
+  - byteicdn.com
 
 # 强制走代理的域名后缀（优先级高于 @cn 与 geosite:cn，可覆盖上游误伤且不进入 UDP 443 误杀黑名单）
 proxy_domains:

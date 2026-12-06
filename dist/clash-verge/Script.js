@@ -6,9 +6,9 @@ const INFO_NODE_PATTERN =
   "剩余|流量|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜，含 IATA 三字码与英文全称）
+// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜，含 IATA 三字码与英文全称；CN 排除 CN2 优质线路防误杀）
 const AI_BLOCKED_STRICT_PATTERN =
-  "香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKG|HKT|HKBN|MO|MFM|RU|MOW|SVO|LED|CN|PEK|SHA|CAN|SZX|CTU|BY|IR|KP)(?:[^A-Za-z]|$)";
+  "香港|澳门|俄罗斯|中国|回国|🇭🇰|🇲🇴|🇷🇺|🇨🇳|(?:^|[^A-Za-z])(?:HK|HKG|HKT|HKBN|MO|MFM|RU|MOW|SVO|LED|PEK|SHA|CAN|SZX|CTU|BY|IR|KP)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])CN(?:[^A-Za-z2]|$)";
 const AI_BLOCKED_EN_PATTERN =
   "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran";
 const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
@@ -204,10 +204,10 @@ function main(config, profileName) {
   config["geo-auto-update"] = true;
   config["geo-update-interval"] = 24;
   config["geox-url"] = {
-    geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
-    geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
-    mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
-    asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
+    geoip: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+    geosite: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+    mmdb: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+    asn: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb",
   };
   config["profile"] = {
     "store-selected": true,
@@ -303,7 +303,7 @@ function main(config, profileName) {
     delete config["hosts"];
   }
 
-  // 6c. 构建严格有序的 nameserver-policy（注意：Mihomo 中 geosite: 键不能与 +. 域名混在同一个逗号键里）
+  // 6c. 构建 nameserver-policy（注：Mihomo 底层 map 不保证同级 geosite 顺序，重叠域名由下方 respect-rules: true 与有序 rules 兜底保障 0 泄露；geosite: 键绝不与 +. 混写）
   const nameserverPolicy = {};
   // [1] 局域网 / Tailscale / Captive Wi-Fi 门户探测 -> 本地系统 DHCP DNS（仅此纯内网/门户集合，0 海外泄露）
   nameserverPolicy["geosite:private"] = ["system"];
@@ -311,7 +311,7 @@ function main(config, profileName) {
   // [2] 用户自定义代理域名 -> 代理加密 DoH (#PROXY)，高于 @cn
   nameserverPolicy["+.ms,+.steamusercontent.com,+.guzzoni.apple.com,+.configuration.ls.apple.com,+.webpubsub.azure.com"] = OVERSEAS_DOH.slice();
   // [2b] 用户自定义普通直连域名 + 海外大厂国内 CDN -> 国内纯 IP 加密 DoH (#DIRECT)
-  nameserverPolicy["+.nexusedgeio.com"] = CN_DOH.slice();
+  nameserverPolicy["+.nexusedgeio.com,+.bytevcloudapi.com,+.bytevcloudvod.com,+.byteicdn.com"] = CN_DOH.slice();
   nameserverPolicy["geosite:category-games@cn,microsoft@cn,apple@cn"] = CN_DOH.slice();
   // [4] 海外 AI / GFW / 非中国域名 -> 代理加密 DoH (#PROXY)，先于 geosite:cn
   nameserverPolicy["geosite:category-ai-!cn,gfw,geolocation-!cn"] = OVERSEAS_DOH.slice();
@@ -356,6 +356,9 @@ function main(config, profileName) {
       "+.msftconnecttest.com",
       "+.msftncsi.com",
       "+.nexusedgeio.com",
+      "+.bytevcloudapi.com",
+      "+.bytevcloudvod.com",
+      "+.byteicdn.com",
     ],
     "default-nameserver": ["223.5.5.5", "119.29.29.29"],
     "respect-rules": true,
@@ -374,10 +377,9 @@ function main(config, profileName) {
 
   // 7. 极简全自动进化分流规则
   config["rules"] = [
-    // [1] 局域网与私有地址直连 + TUN 内部公网 IPv6 闭环拦截（防止双栈/5G 物理网卡 IPv6 旁路泄露）
+    // [1] 局域网与私有地址直连（公网海外 IPv6 在 GEOIP,CN 之后统一拦截，既不误杀国内 PCDN/HTTPDNS 的 IPv6，又 0 海外泄露）
     "GEOSITE,private,DIRECT",
     "GEOIP,private,DIRECT,no-resolve",
-    "IP-CIDR6,::/0,REJECT,no-resolve",
 
     // [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn 与上游，可精准覆盖误伤且不误杀企业 DTLS UDP 443）
     "DOMAIN-SUFFIX,ms,PROXY",
@@ -390,6 +392,9 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,msftconnecttest.com,DIRECT",
     "DOMAIN-SUFFIX,msftncsi.com,DIRECT",
     "DOMAIN-SUFFIX,nexusedgeio.com,DIRECT",
+    "DOMAIN-SUFFIX,bytevcloudapi.com,DIRECT",
+    "DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT",
+    "DOMAIN-SUFFIX,byteicdn.com,DIRECT",
 
     // [3] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 与更新下载直连（位于自定义规则之后，防误伤）
     "GEOSITE,category-games@cn,DIRECT",
@@ -403,11 +408,12 @@ function main(config, profileName) {
     "GEOSITE,gfw,PROXY",
     "GEOSITE,geolocation-!cn,PROXY",
 
-    // [5] 国内域名 & 国内 IP 直连（未收录域名由 #PROXY DNS 解析，0 泄露）
+    // [5] 国内域名 & 国内 IP 直连（含国内 IPv6 裸连；未收录域名由 #PROXY DNS 解析，0 泄露）
     "GEOSITE,cn,DIRECT",
     "GEOIP,CN,DIRECT",
 
-    // [6] 其余未收录海外流量的 QUIC 拦截 + 最终兜底代理（明天新出的 AI 也零漏网）
+    // [6] 拦截剩余海外裸 IPv6 + 拦截剩余海外 QUIC + 最终兜底代理（明天新出的 AI 也零漏网）
+    "IP-CIDR6,::/0,REJECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",
     "MATCH,PROXY",
   ];

@@ -13,10 +13,10 @@
 - **全端红队级 0 DNS / 0 IPv6 泄露**：
   - 全端 100% 纯 IP 加密 DoH（`223.5.5.5` / `1.12.12.12` / `1.1.1.1` / `8.8.8.8`，零域名引导解析）；
   - 仅纯局域网（`geosite:private`）与 Captive Wi-Fi 认证门户走本地 DHCP，保障 NAS / Tailscale MagicDNS / 酒店 Wi-Fi 认证不瘫痪，且绝不触碰任何海外域名；
-  - TUN 内部接管并阻断公网 `::/0` IPv6（放行局域网 `fe80::/10`、`fc00::/7`），彻底防双栈/5G 旁路 IPv6 泄露；
+  - TUN 内部接管 IPv6：在 `GEOIP,CN` 之后精准阻断剩余海外公网 `::/0` IPv6（放行局域网 `fe80::/10`、`fc00::/7` 与国内视频 PCDN / HTTPDNS 的国内 IPv6 直连），既彻底防海外双栈/5G 旁路泄露，又不误杀红果短剧/抖音/B站等国内视频 IPv6；
   - Shadowrocket 启用 `hijack-dns = *:53`、`#proxy` 回退 DoH，全部 IP/GEOIP 规则显式内联 `,no-resolve`。
-- **自定义规则优先级最高**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 之前，已默认修复 `category-games@cn` 误伤 Steam 创意工坊（`steamusercontent.com`）与 `apple@cn` 误伤 Apple Intelligence（`guzzoni.apple.com`、`configuration.ls.apple.com`）。
-- **每日自动进化 + 换节点一劳永逸**：底层对接 `MetaCubeX/meta-rules-dat` + `Loyalsoldier/surge-rules` 每日自动更新；规则与节点彻底解耦。
+- **自定义规则优先级最高**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 之前，已默认修复 `category-games@cn` 误伤 Steam 创意工坊（`steamusercontent.com`）、`apple@cn` 误伤 Apple Intelligence（`guzzoni.apple.com`、`configuration.ls.apple.com`），并预补未进上游的国内视频/PCDN 域（`nexusedgeio.com`、`bytevcloudapi.com`、`bytevcloudvod.com`、`byteicdn.com`）。
+- **每日自动进化 + 换节点一劳永逸**：底层统一通过官方 `cdn.jsdelivr.net` 对接 `MetaCubeX/meta-rules-dat` + `Loyalsoldier/surge-rules` 每日自动更新；每周一自动巡检全部上游链接，断链自动开 GitHub Issue 告警并在恢复后自关闭。
 
 > **⚠️ 安全约定**：本仓库保持 **Private（私有）**，**切勿写入任何节点密码、UUID 或机场订阅链接**。
 
@@ -26,9 +26,10 @@
 
 ```text
 proxy-rules-hub/
-├── custom.yaml                         # 唯一需要编辑的文件（自定义直连/代理/屏蔽域名）
-├── scripts/build.py                    # 零依赖构建脚本（内置域名合法性清洗与校验）
-├── .github/workflows/build.yml         # CI 自动构建 + 全端 P0 防泄露门禁 + 每周上游巡检
+├── custom.yaml                         # 唯一需要日常编辑的文件（自定义直连/代理/屏蔽域名）
+├── scripts/build.py                    # 零依赖构建脚本（内置域名清洗、CDN 单源常量 `JSDELIVR_HOST`）
+├── tests/test_rules.py                 # 离线 P0 防泄露、CN2 正则、IPv6 顺序回归测试（零依赖）
+├── .github/workflows/build.yml         # CI 自动构建 + 全端 P0 门禁 + 每周全量上游巡检与原生 Issue 告警
 └── dist/
     ├── clash-verge/Script.js           # Clash Verge Rev / Mihomo Party / FlClash 全局脚本
     ├── mihomo/override.yaml            # OpenClash (Meta) / CMFA / Mihomo 纯 YAML 覆写
@@ -72,5 +73,17 @@ proxy-rules-hub/
 - 确认小火箭「设置 → DNS」未手动覆写国内运营商 DNS，且 iOS 关闭「iCloud 私密中继」。
 
 ### 6. Surge（iOS / macOS）与 Loon（iOS）
-- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 QUIC `REJECT-NO-DROP` 与 `FINAL,PROXY,dns-failed`）。
+- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 `[General]` 开启 `block-quic = all-proxy` 与纯 IP DoH）。
 - **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`）。
+
+---
+
+## 长期运维排障速查（未来几年需要维护时看这里）
+
+| 场景 / 告警现象 | 处理方式 | 需要改的文件 |
+| --- | --- | --- |
+| 某国内 App（如短剧/视频 PCDN）个别资源误走代理 | 看客户端日志找到漏网域名，加进 `direct_domains`，推送后 CI 自动同步全部 7 端 | 仅 `custom.yaml` |
+| 某海外/AI 新服务误走直连 | 加进 `proxy_domains`，推送后 CI 自动同步全部 7 端 | 仅 `custom.yaml` |
+| 收到 `[Alert] Proxy Rules Upstream Check Failed`（某 CDN 抖动或上游改路径） | 换 CDN 镜像只改第 1 处 `JSDELIVR_HOST`；换单条规则链接改 `APPLE_RULES_URLS` / `SINGBOX_SRS_URLS` / `GEOX_URLS` | 仅 `scripts/build.py` 顶部常量 |
+| 本地修改后自检 | `python scripts/build.py && python -m unittest discover -s tests -v` | 零外部依赖 |
+| Python / Actions 大版本到期（2030 年后） | 升级 `python-version` 与 `actions/*@v*` | `.github/workflows/build.yml` |
