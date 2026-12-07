@@ -537,31 +537,39 @@ function main(config, profileName) {{
     "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   }};
 
-  // 5. TUN 优化参数（含 IPv6 闭环接管 + Tailscale CGNAT/MagicDNS/IPv6 网段放行并合并原排除列表；
-  //    不硬编码 device（防止 macOS 非 utun* 报错）与 mtu（防止 PPPoE/WireGuard 分片）；保留界面 TUN 开关状态）
+  // 5. TUN 优化参数（含 IPv6 闭环接管；基于 origTun 合并以保留客户端接管字段如 Clash Verge Rev 的 dns-mode；
+  //    非接管客户端自动放行 Tailscale CGNAT/IPv6 网段并合并原排除列表；Clash Verge Rev 2.5+ 接管模式交回应用设置避免字段丢弃警告；
+  //    不硬编码 device（防止 macOS 非 utun* 报错）与 mtu（防止 PPPoE/WireGuard 分片））
   const origTun = config.tun && typeof config.tun === "object" ? config.tun : {{}};
+  const isVergeManagedTun =
+    Object.prototype.hasOwnProperty.call(origTun, "dns-mode") &&
+    Object.prototype.hasOwnProperty.call(origTun, "route-exclude-address");
   const origRouteExclude = Array.isArray(origTun["route-exclude-address"])
     ? origTun["route-exclude-address"]
     : [];
-  const tunConfig = {{
-    stack: "mixed",
-    "inet4-address": ["198.18.0.1/30"],
-    "inet6-address": ["fdfe:dcba:9876::1/126"],
-    "auto-route": true,
-    "auto-detect-interface": true,
-    "strict-route": true,
-    "endpoint-independent-nat": true,
-    "route-exclude-address": uniqueList(["100.64.0.0/10", "fd7a:115c:a1e0::/48"].concat(origRouteExclude)),
-    "dns-hijack": ["any:53", "tcp://any:53"],
-  }};
-  if (typeof origTun.enable === "boolean") {{
-    tunConfig.enable = origTun.enable;
+  const tunConfig = {{}};
+  const origTunKeys = Object.keys(origTun);
+  for (let i = 0; i < origTunKeys.length; i++) {{
+    tunConfig[origTunKeys[i]] = origTun[origTunKeys[i]];
   }}
-  if (typeof origTun.device === "string" && origTun.device.trim()) {{
-    tunConfig.device = origTun.device;
+  tunConfig.stack = "mixed";
+  tunConfig["inet4-address"] = ["198.18.0.1/30"];
+  tunConfig["inet6-address"] = ["fdfe:dcba:9876::1/126"];
+  tunConfig["auto-route"] = true;
+  tunConfig["auto-detect-interface"] = true;
+  tunConfig["strict-route"] = true;
+  tunConfig["endpoint-independent-nat"] = true;
+  tunConfig["dns-hijack"] = ["any:53", "tcp://any:53"];
+  if (!isVergeManagedTun) {{
+    tunConfig["route-exclude-address"] = uniqueList(
+      ["100.64.0.0/10", "fd7a:115c:a1e0::/48"].concat(origRouteExclude)
+    );
   }}
-  if (typeof origTun.mtu === "number" && origTun.mtu > 0) {{
-    tunConfig.mtu = origTun.mtu;
+  if (typeof tunConfig.device === "string" && !tunConfig.device.trim()) {{
+    delete tunConfig.device;
+  }}
+  if (typeof tunConfig.mtu === "number" && tunConfig.mtu <= 0) {{
+    delete tunConfig.mtu;
   }}
   config["tun"] = tunConfig;
 

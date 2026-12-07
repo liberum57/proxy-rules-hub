@@ -367,6 +367,27 @@ const ai2 = out2['proxy-groups'].find((g) => g.name === 'AI 专用');
 assert.strictEqual(ai2.proxies, undefined, 'pure provider AI group must not prepend PROXY ahead of use');
 assert.strictEqual(ai2['empty-fallback'], 'REJECT', 'pure provider AI group must reject instead of falling back to COMPATIBLE/DIRECT');
 assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
+
+// 4. Clash Verge Rev v2.5+ app-managed TUN: must preserve dns-mode, route-exclude-address & unknown GUI keys without triggering discard warnings
+const out3 = ctx.main({
+  proxies: [{ name: 'SG-01', server: 'sg.example.net' }],
+  tun: {
+    enable: true,
+    device: 'Mihomo',
+    mtu: 1500,
+    'dns-mode': '',
+    'route-exclude-address': [],
+    'future-gui-field': 'keep-me',
+  },
+});
+assert.strictEqual(out3.tun.enable, true);
+assert.strictEqual(out3.tun.device, 'Mihomo');
+assert.strictEqual(out3.tun.mtu, 1500);
+assert.strictEqual(out3.tun['dns-mode'], '');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(out3.tun['route-exclude-address'])), []);
+assert.strictEqual(out3.tun['future-gui-field'], 'keep-me');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(out3.tun['inet6-address'])), ['fdfe:dcba:9876::1/126']);
+assert.strictEqual(out3.tun['endpoint-independent-nat'], true);
 """
             res_run = subprocess.run(["node", "-e", harness, script_path], capture_output=True, text=True)
             self.assertEqual(res_run.returncode, 0, f"Script.js runtime tests failed:\n{res_run.stderr}")

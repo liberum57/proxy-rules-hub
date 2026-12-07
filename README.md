@@ -49,7 +49,7 @@ proxy-rules-hub/
 
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
 1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
-2. 重新切换或刷新一次当前订阅即生效；自动兼容单节点、多节点、机场私有 `proxy-server-nameserver-policy`（安全保留 `system` / `dhcp://` / `ip:port` / IPv6 与 `direct-nameserver-follow-policy`，并将代理节点 DNS 强制归位 `#DIRECT`）及纯 `proxy-providers` 订阅（不硬编码 macOS 不兼容的 TUN `device` 与 `mtu`；TUN 自动放行 Tailscale `100.64.0.0/10` + `fd7a:115c:a1e0::/48` 并合并原排除项；纯 provider 场景 `AI 专用` 组过滤为空时强制 `empty-fallback: REJECT` 防回落 `DIRECT` 泄露；自动过滤假节点且不误杀 `大流量`/`0.5x流量`、过滤含小写 `hk-01`/`cn-01` 及 `PVG`/`PKX` 在内的 AI 封锁区且不误杀 `CN2`、`SHA256` 与加拿大 `CAN` 节点）。
+2. 重新切换或刷新一次当前订阅即生效；自动兼容单节点、多节点、机场私有 `proxy-server-nameserver-policy`（安全保留 `system` / `dhcp://` / `ip:port` / IPv6 与 `direct-nameserver-follow-policy`，并将代理节点 DNS 强制归位 `#DIRECT`）及纯 `proxy-providers` 订阅（不硬编码 macOS 不兼容的 TUN `device` 与 `mtu`；非接管客户端下 TUN 自动放行 Tailscale `100.64.0.0/10` + `fd7a:115c:a1e0::/48` 并合并原排除项，Clash Verge Rev 2.5+ 应用设置接管模式下自动保留 `dns-mode` 并将 `route-exclude-address` 交回 GUI 避免丢弃警告；纯 provider 场景 `AI 专用` 组过滤为空时强制 `empty-fallback: REJECT` 防回落 `DIRECT` 泄露；自动过滤假节点且不误杀 `大流量`/`0.5x流量`、过滤含小写 `hk-01`/`cn-01` 及 `PVG`/`PKX` 在内的 AI 封锁区且不误杀 `CN2`、`SHA256` 与加拿大 `CAN` 节点）。
 
 ### 2. OpenClash (Meta) / Clash Meta for Android (CMFA)（纯 YAML，不含 Stash）
 1. 使用 `dist/mihomo/override.yaml` 覆盖 `geodata-mode`、`geox-url`、`sniffer`、`dns`、`rules` 段。
