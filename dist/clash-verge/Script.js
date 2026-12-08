@@ -20,6 +20,7 @@ const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
 const PROVIDER_INFO_EXCLUDE = "(?i:" + INFO_NODE_PATTERN + ")";
 const PROVIDER_AI_EXCLUDE =
   "(?i:" + INFO_NODE_PATTERN + "|" + AI_BLOCKED_EN_PATTERN + ")|(?-i:" + AI_BLOCKED_STRICT_PATTERN + ")";
+const PROVIDER_EXCLUDE_TYPE = "Direct|Reject|RejectDrop|Compatible|Pass|PassRule";
 
 const CN_DOH = [
   "https://223.5.5.5/dns-query#DIRECT",
@@ -35,6 +36,24 @@ const TEST_URL = "https://www.gstatic.com/generate_204";
 
 function isAiBlockedRegion(name) {
   return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
+}
+
+function isDirectOrBuiltinProxy(p) {
+  if (!p || !p.name) return true;
+  const nameUpper = String(p.name).trim().toUpperCase();
+  if (
+    nameUpper === "DIRECT" ||
+    nameUpper === "REJECT" ||
+    nameUpper === "REJECT-DROP" ||
+    nameUpper === "COMPATIBLE" ||
+    nameUpper === "PASS" ||
+    nameUpper === "PASS-RULE" ||
+    nameUpper === "GLOBAL"
+  ) {
+    return true;
+  }
+  const t = typeof p.type === "string" ? p.type.trim().toLowerCase() : "";
+  return t === "direct" || t === "reject" || t === "compatible" || t === "pass";
 }
 
 function ensureDirectTag(server) {
@@ -117,17 +136,17 @@ function main(config, profileName) {
 
   let realProxyNames = allProxies
     .filter(function (p) {
-      return p && p.name && !INFO_NODE_REGEX.test(p.name);
+      return !isDirectOrBuiltinProxy(p) && !INFO_NODE_REGEX.test(p.name);
     })
     .map(function (p) {
       return p.name;
     });
 
-  // 安全兜底：如果极端情况下所有节点都被过滤掉，则保留全部节点
+  // 安全兜底：如果极端情况下所有真实代理节点都被信息正则过滤掉，则保留全部非直连/非内置代理节点
   if (realProxyNames.length === 0 && allProxies.length > 0) {
     realProxyNames = allProxies
       .filter(function (p) {
-        return p && p.name;
+        return !isDirectOrBuiltinProxy(p);
       })
       .map(function (p) {
         return p.name;
@@ -154,7 +173,7 @@ function main(config, profileName) {
   const needDedicatedAiGroup = (hasBlockedAiNode && aiSafeNames.length > 0) || hasProviders;
   const aiRuleTarget = needDedicatedAiGroup ? "AI 专用" : "PROXY";
 
-  // 主入口策略组：固定命名为 PROXY（与 DNS #PROXY 完全对齐，换任何节点永不失效）
+  // 主入口策略组：固定命名为 PROXY（与 DNS #PROXY 完全对齐，换任何节点永不失效；不含 DIRECT 防误触直连）
   const mainGroupProxies = [];
   if (hasMultipleNodes) {
     mainGroupProxies.push("故障转移");
@@ -163,18 +182,17 @@ function main(config, profileName) {
   for (let i = 0; i < realProxyNames.length; i++) {
     mainGroupProxies.push(realProxyNames[i]);
   }
-  if (!hasMultipleNodes) {
-    mainGroupProxies.push("DIRECT");
-  }
 
   const mainGroup = {
     name: "PROXY",
     type: "select",
     proxies: mainGroupProxies,
+    "empty-fallback": "REJECT",
   };
   if (hasProviders) {
     mainGroup.use = providerNames;
     mainGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
+    mainGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
   }
   proxyGroups.push(mainGroup);
 
@@ -183,6 +201,7 @@ function main(config, profileName) {
     const aiGroup = {
       name: "AI 专用",
       type: "select",
+      "empty-fallback": "REJECT",
     };
     // 仅有内联 AI 可用节点时写入 proxies（避免纯 proxy-providers 场景下把 "PROXY" 置顶导致首次默认选中港俄节点）
     if (aiSafeNames.length > 0) {
@@ -191,17 +210,14 @@ function main(config, profileName) {
     if (hasProviders) {
       aiGroup.use = providerNames;
       aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
-      // 若纯 provider 订阅全为港俄等封锁区节点，过滤为空时强制 REJECT 防止 Mihomo 回退 COMPATIBLE (等价 DIRECT) 导致直连泄露
-      if (aiSafeNames.length === 0) {
-        aiGroup["empty-fallback"] = "REJECT";
-      }
+      aiGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
     } else if (!aiGroup.proxies) {
       aiGroup.proxies = ["PROXY"];
     }
     proxyGroups.push(aiGroup);
   }
 
-  // 多节点配置：自动生成故障转移 + 最低延迟测速
+  // 多节点配置：自动生成故障转移 + 最低延迟测速（统一 empty-fallback: REJECT 防空载回落 COMPATIBLE/DIRECT）
   if (hasMultipleNodes) {
     const fallbackGroup = {
       name: "故障转移",
@@ -209,6 +225,7 @@ function main(config, profileName) {
       url: TEST_URL,
       interval: 120,
       lazy: true,
+      "empty-fallback": "REJECT",
     };
     const urlTestGroup = {
       name: "最低延迟",
@@ -217,6 +234,7 @@ function main(config, profileName) {
       interval: 300,
       tolerance: 50,
       lazy: true,
+      "empty-fallback": "REJECT",
     };
     if (realProxyNames.length > 0) {
       fallbackGroup.proxies = realProxyNames.slice();
@@ -225,12 +243,36 @@ function main(config, profileName) {
     if (hasProviders) {
       fallbackGroup.use = providerNames;
       fallbackGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
+      fallbackGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
       urlTestGroup.use = providerNames;
       urlTestGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
+      urlTestGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
     }
     proxyGroups.push(fallbackGroup);
     proxyGroups.push(urlTestGroup);
   }
+
+  // 显式定义 GLOBAL 策略组（位于所有自定义组之后）：
+  // 1) 将 PROXY 置顶且不含 DIRECT，解决切到 Global（全局）模式时 Mihomo 默认把 DIRECT 排第一导致全局直连的问题；
+  // 2) 按顺序列出全部自定义策略组与真实节点/provider，确保 Clash Verge Rev / MetaCubeXD 等面板完整展示且排序稳定。
+  const globalGroupProxies = proxyGroups.map(function (g) {
+    return g.name;
+  });
+  for (let i = 0; i < realProxyNames.length; i++) {
+    globalGroupProxies.push(realProxyNames[i]);
+  }
+  const globalGroup = {
+    name: "GLOBAL",
+    type: "select",
+    proxies: uniqueList(globalGroupProxies),
+    "empty-fallback": "REJECT",
+  };
+  if (hasProviders) {
+    globalGroup.use = providerNames;
+    globalGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
+    globalGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
+  }
+  proxyGroups.push(globalGroup);
 
   config["proxy-groups"] = proxyGroups;
 

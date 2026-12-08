@@ -320,13 +320,15 @@ assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#DIRECT'), 'h
 assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#h3=true'), 'https://223.5.5.5/dns-query#DIRECT&h3=true');
 assert.strictEqual(ctx.ensureDirectTag('https://1.1.1.1/dns-query#PROXY&h3=true'), 'https://1.1.1.1/dns-query#DIRECT&h3=true');
 
-// 2. Standard multi-node config with system/dhcp/ip:port proxy-server-nameserver & no tun block
+// 2. Standard multi-node config with system/dhcp/ip:port proxy-server-nameserver, direct-type decoy node & no tun block
 const out1 = ctx.main({
   proxies: [
     { name: 'hk-01', server: 'node1.example.net' },
     { name: 'US-01 CN2', server: 'node2.example.net' },
     { name: 'CAN-01 Toronto', server: 'node3.example.net' },
     { name: '美国-大流量-01', server: 'node4.example.net' },
+    { name: '机场内置直连', type: 'direct' },
+    { name: 'DIRECT', type: 'direct' },
   ],
   dns: {
     'proxy-server-nameserver': ['system', 'dhcp://system', '2400:3200::1', '223.5.5.5:53'],
@@ -347,8 +349,22 @@ assert.ok(!ai1.proxies.includes('hk-01'), 'lowercase hk-01 must be excluded');
 assert.ok(ai1.proxies.includes('US-01 CN2'));
 assert.ok(ai1.proxies.includes('CAN-01 Toronto'));
 assert.ok(ai1.proxies.includes('美国-大流量-01'));
+// Layer-1 Fail-Closed: every group sets empty-fallback=REJECT, contains no DIRECT or direct-type decoy node, and GLOBAL puts PROXY first with all custom groups listed
+for (const g of out1['proxy-groups']) {
+  assert.strictEqual(g['empty-fallback'], 'REJECT', `${g.name} must set empty-fallback=REJECT`);
+  if (Array.isArray(g.proxies)) {
+    assert.ok(!g.proxies.includes('DIRECT'), `${g.name} must not include DIRECT`);
+    assert.ok(!g.proxies.includes('机场内置直连'), `${g.name} must strip type:direct decoy nodes`);
+  }
+}
+const global1 = out1['proxy-groups'].find((g) => g.name === 'GLOBAL');
+assert.ok(global1, 'GLOBAL group must be explicitly defined');
+assert.deepStrictEqual(
+  JSON.parse(JSON.stringify(global1.proxies.slice(0, 4))),
+  ['PROXY', 'AI 专用', '故障转移', '最低延迟']
+);
 
-// 3. Pure proxy-providers subscription: AI group must not default to PROXY, sets empty-fallback=REJECT; provider policy, route-exclude & hosts kept
+// 3. Pure proxy-providers subscription: AI group must not default to PROXY, all groups enforce empty-fallback=REJECT & no DIRECT; provider policy, route-exclude & hosts kept
 const out2 = ctx.main({
   'proxy-providers': { sub1: { url: 'https://sub.provider.test/list' } },
   tun: { enable: true, device: 'utun9', 'route-exclude-address': ['192.168.50.0/24'] },
@@ -365,10 +381,20 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.hosts)), { 'sub.provider.t
 assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.dns['proxy-server-nameserver-policy']['+.internal.airport'])), ['119.29.29.29#DIRECT', 'system']);
 const ai2 = out2['proxy-groups'].find((g) => g.name === 'AI 专用');
 assert.strictEqual(ai2.proxies, undefined, 'pure provider AI group must not prepend PROXY ahead of use');
-assert.strictEqual(ai2['empty-fallback'], 'REJECT', 'pure provider AI group must reject instead of falling back to COMPATIBLE/DIRECT');
 assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
+for (const g of out2['proxy-groups']) {
+  assert.strictEqual(g['empty-fallback'], 'REJECT', `pure provider ${g.name} must set empty-fallback=REJECT`);
+  assert.strictEqual(g['exclude-type'], 'Direct|Reject|RejectDrop|Compatible|Pass|PassRule', `pure provider ${g.name} must block direct/builtin types`);
+  if (Array.isArray(g.proxies)) {
+    assert.ok(!g.proxies.includes('DIRECT'), `pure provider ${g.name} must not include DIRECT`);
+  }
+}
+const global2 = out2['proxy-groups'].find((g) => g.name === 'GLOBAL');
+assert.ok(global2, 'pure provider must define GLOBAL');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(global2.proxies)), ['PROXY', 'AI 专用', '故障转移', '最低延迟']);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(global2.use)), ['sub1']);
 
-// 4. Clash Verge Rev v2.5+ app-managed TUN: must preserve dns-mode, route-exclude-address & unknown GUI keys without triggering discard warnings
+// 4. Clash Verge Rev v2.5+ app-managed TUN & single-node fail-closed: preserve GUI keys, no DIRECT in PROXY or GLOBAL
 const out3 = ctx.main({
   proxies: [{ name: 'SG-01', server: 'sg.example.net' }],
   tun: {
@@ -388,6 +414,12 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(out3.tun['route-exclude-address
 assert.strictEqual(out3.tun['future-gui-field'], 'keep-me');
 assert.deepStrictEqual(JSON.parse(JSON.stringify(out3.tun['inet6-address'])), ['fdfe:dcba:9876::1/126']);
 assert.strictEqual(out3.tun['endpoint-independent-nat'], true);
+const proxy3 = out3['proxy-groups'].find((g) => g.name === 'PROXY');
+const global3 = out3['proxy-groups'].find((g) => g.name === 'GLOBAL');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(proxy3.proxies)), ['SG-01']);
+assert.strictEqual(proxy3['empty-fallback'], 'REJECT');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(global3.proxies)), ['PROXY', 'SG-01']);
+assert.strictEqual(global3['empty-fallback'], 'REJECT');
 """
             res_run = subprocess.run(["node", "-e", harness, script_path], capture_output=True, text=True)
             self.assertEqual(res_run.returncode, 0, f"Script.js runtime tests failed:\n{res_run.stderr}")
