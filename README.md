@@ -30,6 +30,7 @@ proxy-rules-hub/
 ├── scripts/build.py                    # 零依赖构建脚本（内置域名清洗、CDN 单源常量 `JSDELIVR_HOST`）
 ├── tests/test_rules.py                 # 离线 P0 防泄露、CN2 正则、IPv6 顺序回归测试（零依赖）
 ├── .github/workflows/build.yml         # CI 自动构建 + 全端 P0 门禁 + 每周全量上游巡检与原生 Issue 告警
+├── tools/windows-ai-tun-guard/         # （可选）Windows 4 大 AI 桌面软件单程序 TUN 防直连防火墙工具
 └── dist/
     ├── clash-verge/Script.js           # Clash Verge Rev / Mihomo Party / FlClash 全局脚本
     ├── mihomo/override.yaml            # OpenClash (Meta) / CMFA / Mihomo 纯 YAML 覆写

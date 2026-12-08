@@ -1,0 +1,10 @@
+{
+  "enabled_apps": [
+    "ChatGPT",
+    "Claude",
+    "Gemini",
+    "Antigravity"
+  ],
+  "allow_v2rayn_tun": true,
+  "user_profile": ""
+}
