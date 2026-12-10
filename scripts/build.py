@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Zero-dependency builder for proxy-rules-hub.
-Reads custom.yaml and generates synchronized, zero-DNS-leak configs for 7 ecosystems (9 files):
+Reads custom.yaml and generates synchronized, routing configs for 7 ecosystems (9 files):
   1. Clash Verge Rev / Mihomo Party / FlClash -> dist/clash-verge/Script.js
   2. OpenClash (Meta) / CMFA / Mihomo YAML    -> dist/mihomo/override.yaml
   3. v2rayN / v2rayNG (Xray & sing-box)       -> dist/v2rayn/routing.json
@@ -191,94 +191,100 @@ def get_mihomo_quic_overseas_rule():
     return "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT"
 
 
+# Explicit pins protect common AI services even if a GeoSite update drops an entry.
+AI_SUFFIXES = (
+    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com",
+    "claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com",
+    "gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com",
+    "antigravity.google", "daily-cloudcode-pa.googleapis.com",
+)
+BOOTSTRAP = ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"]
+CN_DOH = [url + "#DIRECT" for url in BOOTSTRAP]
+REMOTE_DOH = ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-query#PROXY"]
+AI_GROUP = "AI 专用"
+INFO_NODE_PATTERN = '剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in'
+AI_BLOCKED_STRICT_PATTERN = '香港|澳门|俄罗斯|中国|回国|北京|上海|深圳|广州|成都|白俄|伊朗|朝鲜|🇭🇰|🇲🇴|🇷🇺|🇨🇳|🇧🇾|🇮🇷|🇰🇵|(?:^|[^A-Za-z])(?:LED|BY)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])SHA(?:[^A-Za-z0-9]|0[0-9]|$)'
+AI_BLOCKED_EN_PATTERN = 'hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|north\\s*korea|(?:^|[^A-Za-z])(?:ru|mo|ir|kp|hk|hkg|hkt|hkbn|mfm|mow|svo|pek|pkx|pvg|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)'
+PROVIDER_EXCLUDE_TYPE = 'Direct|Reject|RejectDrop|Compatible|Pass|PassRule|Rematch'
+
+
+def mihomo_rules(cfg, ai_target="PROXY"):
+    # Mihomo skips unsupported UDP adapters. Fail at the SAME match before
+    # a less specific domain, CN IP or the core's implicit DIRECT can win.
+    rules = ["DST-PORT,853,REJECT"]
+
+    def guarded(match, target="PROXY"):
+        rules.extend([f"{match},{target}", f"{match},REJECT"])
+
+    rules.extend(["GEOSITE,private,DIRECT", "GEOIP,private,DIRECT,no-resolve"])
+    for domain in cfg["reject_domains"]:
+        rules.append(f"DOMAIN-SUFFIX,{domain},REJECT")
+    for domain in cfg["proxy_domains"]:
+        guarded(f"DOMAIN-SUFFIX,{domain}")
+    rules.extend(f"DOMAIN-SUFFIX,{d},DIRECT" for d in cfg["direct_domains"])
+    # AI precedes the broad @cn lists. Keep QUIC rejection ahead of its TCP route.
+    rules.append("AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT")
+    for domain in AI_SUFFIXES:
+        guarded(f"DOMAIN-SUFFIX,{domain}", ai_target)
+    guarded("GEOSITE,category-ai-!cn", ai_target)
+    rules.extend(["GEOSITE,category-games@cn,DIRECT", "GEOSITE,microsoft@cn,DIRECT",
+                  "GEOSITE,apple@cn,DIRECT", get_mihomo_quic_overseas_rule()])
+    guarded("GEOSITE,gfw")
+    guarded("GEOSITE,geolocation-!cn")
+    rules.extend(["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT",
+                  "IP-CIDR6,::/0,REJECT,no-resolve"])
+    rules.append("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
+    guarded("MATCH")
+    return rules
+
+
+def dns_policies(cfg, ai_target="PROXY"):
+    captive, direct = split_direct_domains(cfg)
+    policies = {}
+
+    def suffixes(domains, upstream):
+        if domains:
+            policies[",".join("+." + d for d in domains)] = upstream
+
+    policies["geosite:private"] = ["system"]
+    suffixes(cfg["reject_domains"], ["rcode://success"])
+    suffixes(cfg["proxy_domains"], REMOTE_DOH)
+    suffixes(captive, ["system"])
+    suffixes(direct, CN_DOH)
+    ai_doh = [url.replace("#PROXY", "#" + ai_target) for url in REMOTE_DOH]
+    suffixes(AI_SUFFIXES, ai_doh)
+    policies["geosite:category-ai-!cn"] = ai_doh
+    policies["geosite:category-games@cn,microsoft@cn,apple@cn"] = CN_DOH
+    policies["geosite:gfw,geolocation-!cn"] = REMOTE_DOH
+    policies["geosite:cn"] = CN_DOH
+    return policies
+
+
 def build_clash_verge_script(cfg):
-    direct_domains = cfg["direct_domains"]
-    proxy_domains = cfg["proxy_domains"]
-    reject_domains = cfg["reject_domains"]
-    captive_domains, other_direct_domains = split_direct_domains(cfg)
-
-    captive_domains_key = ",".join(f"+.{d}" for d in captive_domains)
-    other_direct_policy_key = ",".join(f"+.{d}" for d in other_direct_domains)
-    proxy_policy_key = ",".join(f"+.{d}" for d in proxy_domains)
-    reject_policy_key = ",".join(f"+.{d}" for d in reject_domains)
+    policies = dns_policies(cfg, AI_GROUP)
+    rules = mihomo_rules(cfg, AI_GROUP)
     fake_ip_filter = get_fake_ip_filter(cfg)
-    quic_overseas_rule = get_mihomo_quic_overseas_rule()
+    # This branch must work even on a fresh device with no Geo databases.
+    empty_rules = ["DST-PORT,853,REJECT"] + [
+        f"{kind},{net},DIRECT,no-resolve" for kind, net in INLINE_PRIVATE_CIDRS
+    ] + ["MATCH,REJECT"]
 
-    rules_js_lines = [
-        '    // [1] 局域网与私有地址直连（公网海外 IPv6 在 GEOIP,CN 之后统一拦截，既不误杀国内 PCDN/HTTPDNS 的 IPv6，又 0 海外泄露）',
-        '    "GEOSITE,private,DIRECT",',
-        '    "GEOIP,private,DIRECT,no-resolve",',
-    ]
-    if reject_domains or proxy_domains or direct_domains:
-        rules_js_lines.append('')
-        rules_js_lines.append('    // [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn 与上游，可精准覆盖误伤且不误杀企业 DTLS UDP 443）')
-        for d in reject_domains:
-            rules_js_lines.append(f'    "DOMAIN-SUFFIX,{d},REJECT",')
-        for d in proxy_domains:
-            rules_js_lines.append(f'    "DOMAIN-SUFFIX,{d},PROXY",')
-        for d in direct_domains:
-            rules_js_lines.append(f'    "DOMAIN-SUFFIX,{d},DIRECT",')
-    rules_js_lines.extend([
-        '',
-        '    // [3] 微软 / 苹果 / Steam 等海外大厂的国内专属 CDN 与更新下载直连（位于自定义规则之后，防误伤）',
-        '    "GEOSITE,category-games@cn,DIRECT",',
-        '    "GEOSITE,microsoft@cn,DIRECT",',
-        '    "GEOSITE,apple@cn,DIRECT",',
-        '',
-        '    // [4] 海外 AI / GFW / 非中国域名优先（位于 cn 之前，根治 219 处重叠）',
-        '    //     先精准拦截上述海外流量的 QUIC (UDP 443)，强制回退 TCP/HTTP2，不误伤国内 QUIC',
-        f'    {json.dumps(quic_overseas_rule, ensure_ascii=False)},',
-        '    "GEOSITE,category-ai-!cn," + aiRuleTarget,',
-        '    "GEOSITE,gfw,PROXY",',
-        '    "GEOSITE,geolocation-!cn,PROXY",',
-        '',
-        '    // [5] 国内域名 & 国内 IP 直连（含国内 IPv6 裸连；未收录域名由 #PROXY DNS 解析，0 泄露）',
-        '    "GEOSITE,cn,DIRECT",',
-        '    "GEOIP,CN,DIRECT",',
-        '',
-        '    // [6] 拦截剩余海外裸 IPv6 + 拦截剩余海外 QUIC + 最终兜底代理（明天新出的 AI 也零漏网）',
-        '    "IP-CIDR6,::/0,REJECT,no-resolve",',
-        '    "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",',
-        '    "MATCH,PROXY",',
-    ])
+    def js_block(value):
+        return json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n  ")
 
-    fake_ip_js = ",\n".join(f"      {json.dumps(x, ensure_ascii=False)}" for x in fake_ip_filter)
-    captive_policy_line = (
-        f'  nameserverPolicy[{json.dumps(captive_domains_key, ensure_ascii=False)}] = ["system"];\n'
-        if captive_domains_key
-        else ""
-    )
-    reject_policy_line = (
-        f'  nameserverPolicy[{json.dumps(reject_policy_key, ensure_ascii=False)}] = ["rcode://success"];\n'
-        if reject_policy_key
-        else ""
-    )
-    proxy_policy_line = (
-        f'  nameserverPolicy[{json.dumps(proxy_policy_key, ensure_ascii=False)}] = OVERSEAS_DOH.slice();\n'
-        if proxy_policy_key
-        else ""
-    )
-    other_direct_policy_line = (
-        f'  nameserverPolicy[{json.dumps(other_direct_policy_key, ensure_ascii=False)}] = CN_DOH.slice();\n'
-        if other_direct_policy_key
-        else ""
-    )
-
-    return f"""// Clash Verge Rev / Mihomo Party / FlClash 全局扩展脚本（一劳永逸 · 0 DNS 泄露 · 自动进化 · 全节点自适应）
-// 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml
-// 兼容：单节点 VPS / 多节点 VPS（如 hy2+reality）/ 多地区机场 / proxy-providers 订阅
-
+    return f"""// Clash Verge Rev / Mihomo Party / FlClash · 日常分流
+// 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN；全局模式会跳过规则。
 const INFO_NODE_PATTERN =
-  "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\\\s*reset|reset\\\\s*in";
+  {json.dumps(INFO_NODE_PATTERN, ensure_ascii=False)};
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
 // OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜）
-// 1) 易与英文单词混淆的二/三字码（MO/RU/LED/BY/IR/KP）严格仅匹配大写；SHA 排除 SHA256/SHA512；移除 CAN 防止误杀加拿大节点
+// 1) 易与英文单词混淆的 LED 和 BY 仅匹配大写；SHA 排除 SHA256/SHA512；移除 CAN 防止误杀加拿大节点
 const AI_BLOCKED_STRICT_PATTERN =
-  "香港|澳门|俄罗斯|中国|回国|北京|上海|深圳|广州|成都|白俄|伊朗|朝鲜|🇭🇰|🇲🇴|🇷🇺|🇨🇳|🇧🇾|🇮🇷|🇰🇵|(?:^|[^A-Za-z])(?:MO|RU|LED|BY|IR|KP)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])SHA(?:[^A-Za-z0-9]|0[0-9]|$)";
+  {json.dumps(AI_BLOCKED_STRICT_PATTERN, ensure_ascii=False)};
 // 2) 无英文歧义的英文地名、机场三字码、运营商码与 CN（排除 CN2 优质线路）不区分大小写，防止 hk-01 / hkg-01 / cn-01 等小写节点漏网
 const AI_BLOCKED_EN_PATTERN =
-  "hong\\\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|north\\\\s*korea|(?:^|[^A-Za-z])(?:hk|hkg|hkt|hkbn|mfm|mow|svo|pek|pkx|pvg|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)";
+  {json.dumps(AI_BLOCKED_EN_PATTERN, ensure_ascii=False)};
 const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
 const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
 
@@ -286,17 +292,9 @@ const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
 const PROVIDER_INFO_EXCLUDE = "(?i:" + INFO_NODE_PATTERN + ")";
 const PROVIDER_AI_EXCLUDE =
   "(?i:" + INFO_NODE_PATTERN + "|" + AI_BLOCKED_EN_PATTERN + ")|(?-i:" + AI_BLOCKED_STRICT_PATTERN + ")";
-const PROVIDER_EXCLUDE_TYPE = "Direct|Reject|RejectDrop|Compatible|Pass|PassRule";
-
-const CN_DOH = [
-  "https://223.5.5.5/dns-query#DIRECT",
-  "https://1.12.12.12/dns-query#DIRECT",
-];
-
-const OVERSEAS_DOH = [
-  "https://1.1.1.1/dns-query#PROXY",
-  "https://8.8.8.8/dns-query#PROXY",
-];
+const PROVIDER_EXCLUDE_TYPE = {json.dumps(PROVIDER_EXCLUDE_TYPE, ensure_ascii=False)};
+const CN_DOH = {json.dumps(CN_DOH)};
+const OVERSEAS_DOH = {json.dumps(REMOTE_DOH)};
 
 const TEST_URL = "https://www.gstatic.com/generate_204";
 
@@ -304,65 +302,15 @@ function isAiBlockedRegion(name) {{
   return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
 }}
 
-function isDirectOrBuiltinProxy(p) {{
-  if (!p || !p.name) return true;
-  const nameUpper = String(p.name).trim().toUpperCase();
-  if (
-    nameUpper === "DIRECT" ||
-    nameUpper === "REJECT" ||
-    nameUpper === "REJECT-DROP" ||
-    nameUpper === "COMPATIBLE" ||
-    nameUpper === "PASS" ||
-    nameUpper === "PASS-RULE" ||
-    nameUpper === "GLOBAL"
-  ) {{
-    return true;
-  }}
-  const t = typeof p.type === "string" ? p.type.trim().toLowerCase() : "";
-  return t === "direct" || t === "reject" || t === "compatible" || t === "pass";
-}}
-
-function ensureDirectTag(server) {{
-  if (typeof server !== "string") return server;
-  const s = server.trim();
-  if (!s) return s;
-  // Mihomo 特殊协议/关键字禁止拼接 #DIRECT（否则 system 会被解析成 udp://system:53，dhcp://system 会当成网卡名报错）
-  if (/^(?:system(?::\\/\\/)?|dhcp:\\/\\/|rcode:\\/\\/|ts:\\/\\/|tailscale:\\/\\/|et:\\/\\/|easytier:\\/\\/)/i.test(s)) {{
-    return s;
-  }}
-  const hashIdx = s.indexOf("#");
-  let base = hashIdx === -1 ? s : s.slice(0, hashIdx);
-  const frag = hashIdx === -1 ? "" : s.slice(hashIdx + 1);
-  // 区分裸 IPv6（含 >= 2 个冒号）与 ipv4:port / host:port（仅 1 个冒号），防止误破坏 223.5.5.5:53
-  if (base.indexOf("://") === -1) {{
-    if (base.charAt(0) === "[") {{
-      base = "udp://" + base;
-    }} else if ((base.match(/:/g) || []).length >= 2) {{
-      base = "udp://[" + base + "]";
-    }}
-  }}
-  // 保留 #h3=true / #ecs=... 等键值参数，但将任何原订阅代理组名（如 #PROXY）强制覆写为 #DIRECT 防引导死循环
-  const params = [];
-  if (frag) {{
-    const parts = frag.split("&");
-    for (let i = 0; i < parts.length; i++) {{
-      if (parts[i].indexOf("=") !== -1) {{
-        params.push(parts[i]);
-      }}
-    }}
-  }}
-  return base + "#DIRECT" + (params.length > 0 ? "&" + params.join("&") : "");
-}}
-
-function extractHostFromUrl(urlStr) {{
-  if (typeof urlStr !== "string") return null;
-  const m = urlStr.trim().match(/^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/(?:\\[([^\\]]+)\\]|([^\\/:?#]+))/);
-  const host = m ? (m[1] || m[2]) : null;
-  return host ? host.toLowerCase() : null;
+function validNode(p) {{
+  if (!p || typeof p.name !== "string" || !p.name.trim() || INFO_NODE_REGEX.test(p.name)) return false;
+  if (/^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|GLOBAL|PROXY|AI 专用|故障转移|最低延迟)$/i.test(p.name.trim())) return false;
+  const type = typeof p.type === "string" ? p.type.trim() : "";
+  return !!type && !/^(direct|reject|reject-drop|compatible|pass|pass-rule|rematch)$/i.test(type);
 }}
 
 function uniqueList(arr) {{
-  const seen = {{}};
+  const seen = Object.create(null);
   const out = [];
   for (let i = 0; i < arr.length; i++) {{
     const item = arr[i];
@@ -374,54 +322,27 @@ function uniqueList(arr) {{
   return out;
 }}
 
-function policyKeyMatchesProxyServer(policyKey, serverHostList) {{
-  if (!policyKey || /^(geosite|rule-set):/i.test(policyKey.trim())) return false;
-  const tokens = policyKey.split(",");
-  for (let i = 0; i < tokens.length; i++) {{
-    const clean = tokens[i].trim().toLowerCase().replace(/^(\\+\\.|\\*\\.|\\.)+/, "");
-    if (!clean) continue;
-    for (let j = 0; j < serverHostList.length; j++) {{
-      const h = serverHostList[j];
-      if (h === clean || h.endsWith("." + clean)) {{
-        return true;
-      }}
-    }}
-  }}
-  return false;
-}}
-
 function main(config, profileName) {{
-  if (!config || typeof config !== "object") return config;
-
-  // 1. 提取真实有效节点（兼容 proxies 与 proxy-providers）
-  const allProxies = Array.isArray(config.proxies) ? config.proxies : [];
-  const providerNames =
-    config["proxy-providers"] && typeof config["proxy-providers"] === "object"
-      ? Object.keys(config["proxy-providers"])
-      : [];
-
-  let realProxyNames = allProxies
-    .filter(function (p) {{
-      return !isDirectOrBuiltinProxy(p) && !INFO_NODE_REGEX.test(p.name);
-    }})
-    .map(function (p) {{
-      return p.name;
-    }});
-
-  // 安全兜底：如果极端情况下所有真实代理节点都被信息正则过滤掉，则保留全部非直连/非内置代理节点
-  if (realProxyNames.length === 0 && allProxies.length > 0) {{
-    realProxyNames = allProxies
-      .filter(function (p) {{
-        return !isDirectOrBuiltinProxy(p);
-      }})
-      .map(function (p) {{
-        return p.name;
-      }});
-  }}
-
-  // 若既无 proxies 又无 proxy-providers，原样返回防止报错
-  if (realProxyNames.length === 0 && providerNames.length === 0) {{
-    return config;
+  if (!config || typeof config !== "object" || Array.isArray(config)) config = {{}};
+  config.proxies = (Array.isArray(config.proxies) ? config.proxies : []).filter(validNode);
+  const realProxyNames = config.proxies.map(function (p) {{ return p.name; }});
+  const providers = config["proxy-providers"];
+  const providerNames = providers && typeof providers === "object" && !Array.isArray(providers)
+    ? Object.keys(providers).filter(function (name) {{
+        const p = providers[name];
+        if (name === "__proto__" || !p || !/^(http|file|inline)$/.test(p.type)) return false;
+        if (p.type === "inline") {{
+          p.payload = Array.isArray(p.payload) ? p.payload.filter(validNode) : [];
+          return p.payload.length > 0;
+        }}
+        return p.type === "http" ? !!p.url : !!p.path;
+      }}) : [];
+  const cleanProviders = {{}};
+  providerNames.forEach(function (n) {{ cleanProviders[n] = providers[n]; }});
+  config["proxy-providers"] = cleanProviders;
+  const empty = !realProxyNames.length && !providerNames.length;
+  if (empty && typeof console !== "undefined" && typeof console.warn === "function") {{
+    console.warn("订阅无有效节点，已阻止外网。请检查订阅。");
   }}
 
   // 2. 自适应构建极简策略组（1 节点 / 2+ 自建节点 / 多地区含港俄机场 / proxy-providers 订阅）
@@ -429,15 +350,9 @@ function main(config, profileName) {{
   const hasProviders = providerNames.length > 0;
   const hasMultipleNodes = realProxyNames.length > 1 || hasProviders;
 
-  const hasBlockedAiNode = realProxyNames.some(function (n) {{
-    return isAiBlockedRegion(n);
-  }});
   const aiSafeNames = realProxyNames.filter(function (n) {{
     return !isAiBlockedRegion(n);
   }});
-  // 含港俄节点的机场 或 proxy-providers 订阅，自动生成「AI 专用」组隔离封锁地区
-  const needDedicatedAiGroup = (hasBlockedAiNode && aiSafeNames.length > 0) || hasProviders;
-  const aiRuleTarget = needDedicatedAiGroup ? "AI 专用" : "PROXY";
 
   // 主入口策略组：固定命名为 PROXY（与 DNS #PROXY 完全对齐，换任何节点永不失效；不含 DIRECT 防误触直连）
   const mainGroupProxies = [];
@@ -452,7 +367,7 @@ function main(config, profileName) {{
   const mainGroup = {{
     name: "PROXY",
     type: "select",
-    proxies: mainGroupProxies,
+    proxies: empty ? ["REJECT"] : mainGroupProxies,
     "empty-fallback": "REJECT",
   }};
   if (hasProviders) {{
@@ -462,26 +377,17 @@ function main(config, profileName) {{
   }}
   proxyGroups.push(mainGroup);
 
-  // 多地区含港俄节点的机场 / proxy-providers：自动生成精简「AI 专用」组（排除封锁地区与假节点）
-  if (needDedicatedAiGroup) {{
-    const aiGroup = {{
-      name: "AI 专用",
-      type: "select",
-      "empty-fallback": "REJECT",
-    }};
-    // 仅有内联 AI 可用节点时写入 proxies（避免纯 proxy-providers 场景下把 "PROXY" 置顶导致首次默认选中港俄节点）
-    if (aiSafeNames.length > 0) {{
-      aiGroup.proxies = aiSafeNames.concat(["PROXY"]);
-    }}
-    if (hasProviders) {{
-      aiGroup.use = providerNames;
-      aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
-      aiGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
-    }} else if (!aiGroup.proxies) {{
-      aiGroup.proxies = ["PROXY"];
-    }}
-    proxyGroups.push(aiGroup);
+  // AI 始终使用独立选择器。没有合格节点时只允许 REJECT，不跟随普通故障转移。
+  const aiGroup = {{ name: "AI 专用", type: "select", "empty-fallback": "REJECT" }};
+  if (aiSafeNames.length) aiGroup.proxies = aiSafeNames;
+  if (hasProviders) {{
+    aiGroup.use = providerNames;
+    aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
+    aiGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
+  }} else if (!aiSafeNames.length) {{
+    aiGroup.proxies = ["REJECT"];
   }}
+  proxyGroups.push(aiGroup);
 
   // 多节点配置：自动生成故障转移 + 最低延迟测速（统一 empty-fallback: REJECT 防空载回落 COMPATIBLE/DIRECT）
   if (hasMultipleNodes) {{
@@ -543,7 +449,7 @@ function main(config, profileName) {{
   config["proxy-groups"] = proxyGroups;
 
   // 3. 基础内核性能与 Geo 数据库「每日自动更新进化」
-  //    全局 ipv6: true 配合 dns.ipv6: false + tun.inet6-address + IP-CIDR6,::/0,REJECT 实现 TUN 内 IPv6 闭环黑洞，防双栈旁路泄露
+  //    接管 IPv6 并关闭 AAAA 应答，日常模式仍允许国内 IPv6 直连。，防双栈旁路泄露
   config["mode"] = "rule";
   config["ipv6"] = true;
   config["unified-delay"] = true;
@@ -579,20 +485,13 @@ function main(config, profileName) {{
     "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   }};
 
-  // 5. TUN 优化参数（含 IPv6 闭环接管；基于 origTun 合并以保留客户端接管字段如 Clash Verge Rev 的 dns-mode；
-  //    非接管客户端自动放行 Tailscale CGNAT/IPv6 网段并合并原排除列表；Clash Verge Rev 2.5+ 接管模式交回应用设置避免字段丢弃警告；
-  //    不硬编码 device（防止 macOS 非 utun* 报错）与 mtu（防止 PPPoE/WireGuard 分片））
+  // 只保留设备参数。订阅的路由白名单、排除项、UID/应用过滤等不能绕过 TUN。
   const origTun = config.tun && typeof config.tun === "object" ? config.tun : {{}};
-  const isVergeManagedTun =
-    Object.prototype.hasOwnProperty.call(origTun, "dns-mode") &&
-    Object.prototype.hasOwnProperty.call(origTun, "route-exclude-address");
-  const origRouteExclude = Array.isArray(origTun["route-exclude-address"])
-    ? origTun["route-exclude-address"]
-    : [];
-  const tunConfig = {{}};
-  const origTunKeys = Object.keys(origTun);
-  for (let i = 0; i < origTunKeys.length; i++) {{
-    tunConfig[origTunKeys[i]] = origTun[origTunKeys[i]];
+  const tunConfig = {{ enable: true, "route-exclude-address": [] }};
+  if (typeof origTun.device === "string" && origTun.device.trim()) tunConfig.device = origTun.device;
+  if (typeof origTun.mtu === "number" && origTun.mtu > 0) tunConfig.mtu = origTun.mtu;
+  if (Object.prototype.hasOwnProperty.call(origTun, "dns-mode")) {{
+    tunConfig["dns-mode"] = origTun["dns-mode"] === "hijack" ? "hijack" : "";
   }}
   tunConfig.stack = "mixed";
   tunConfig["inet4-address"] = ["198.18.0.1/30"];
@@ -602,163 +501,57 @@ function main(config, profileName) {{
   tunConfig["strict-route"] = true;
   tunConfig["endpoint-independent-nat"] = true;
   tunConfig["dns-hijack"] = ["any:53", "tcp://any:53"];
-  if (!isVergeManagedTun) {{
-    tunConfig["route-exclude-address"] = uniqueList(
-      ["100.64.0.0/10", "fd7a:115c:a1e0::/48"].concat(origRouteExclude)
-    );
-  }}
-  if (typeof tunConfig.device === "string" && !tunConfig.device.trim()) {{
-    delete tunConfig.device;
-  }}
-  if (typeof tunConfig.mtu === "number" && tunConfig.mtu <= 0) {{
-    delete tunConfig.mtu;
-  }}
   config["tun"] = tunConfig;
 
-  // 6. 零泄漏 DNS 体系（严格写入 proxy-server-nameserver-policy 兼容机场私有节点解析 + 按需保留节点专用 hosts）
-  const origDns = config.dns && typeof config.dns === "object" ? config.dns : {{}};
-  const origProxyDns = Array.isArray(origDns["proxy-server-nameserver"])
-    ? origDns["proxy-server-nameserver"].map(ensureDirectTag)
-    : [];
-  const mergedProxyServerDns = uniqueList(origProxyDns.concat(CN_DOH));
-
-  // 收集所有代理节点及 proxy-providers 自身的域名
-  const proxyServerHosts = {{}};
-  for (let i = 0; i < allProxies.length; i++) {{
-    if (allProxies[i] && typeof allProxies[i].server === "string") {{
-      proxyServerHosts[allProxies[i].server.toLowerCase()] = true;
-    }}
-  }}
-  if (hasProviders) {{
-    for (let i = 0; i < providerNames.length; i++) {{
-      const prov = config["proxy-providers"][providerNames[i]];
-      if (prov && typeof prov.url === "string") {{
-        const ph = extractHostFromUrl(prov.url);
-        if (ph) proxyServerHosts[ph] = true;
-      }}
-    }}
-  }}
-  const serverHostList = Object.keys(proxyServerHosts);
-
-  // 6a. 提取原订阅针对「代理节点自身域名」的定制解析，并正确写入 proxy-server-nameserver-policy
-  //     对纯 proxy-providers 订阅，无条件保留原 proxy-server-nameserver-policy 条目（节点在远程拉取前不可见）
-  const proxyServerPolicy = {{}};
-  const origPsPolicy = origDns["proxy-server-nameserver-policy"];
-  if (origPsPolicy && typeof origPsPolicy === "object") {{
-    const psKeys = Object.keys(origPsPolicy);
-    for (let i = 0; i < psKeys.length; i++) {{
-      const k = psKeys[i];
-      if (!hasProviders && !policyKeyMatchesProxyServer(k, serverHostList)) continue;
-      const val = origPsPolicy[k];
-      if (Array.isArray(val)) {{
-        proxyServerPolicy[k] = val.map(ensureDirectTag);
-      }} else if (typeof val === "string") {{
-        proxyServerPolicy[k] = ensureDirectTag(val);
-      }}
-    }}
-  }}
-  const origNsPolicy = origDns["nameserver-policy"];
-  if (origNsPolicy && typeof origNsPolicy === "object") {{
-    const nsKeys = Object.keys(origNsPolicy);
-    for (let i = 0; i < nsKeys.length; i++) {{
-      const k = nsKeys[i];
-      if (proxyServerPolicy[k]) continue;
-      if (!policyKeyMatchesProxyServer(k, serverHostList)) continue;
-      const val = origNsPolicy[k];
-      if (Array.isArray(val)) {{
-        proxyServerPolicy[k] = val.map(ensureDirectTag);
-      }} else if (typeof val === "string") {{
-        proxyServerPolicy[k] = ensureDirectTag(val);
-      }}
-    }}
-  }}
-
-  // 6b. 仅保留原订阅 hosts 中命中代理节点 server 的条目（防止删掉机场内部未注册节点域名，同时清理脏静态 hosts）
-  const keptHosts = {{}};
-  let hasKeptHosts = false;
-  if (config.hosts && typeof config.hosts === "object") {{
-    const hostKeys = Object.keys(config.hosts);
-    for (let i = 0; i < hostKeys.length; i++) {{
-      const hk = hostKeys[i];
-      if (policyKeyMatchesProxyServer(hk, serverHostList)) {{
-        keptHosts[hk] = config.hosts[hk];
-        hasKeptHosts = true;
-      }}
-    }}
-  }}
-  if (hasKeptHosts) {{
-    config["hosts"] = keptHosts;
-  }} else {{
-    delete config["hosts"];
-  }}
-
-  // 6c. 构建 nameserver-policy（现代 Mihomo 使用 OrderedMap 严格按写入顺序匹配；geosite: 键绝不与 +. 混写）
-  const nameserverPolicy = {{}};
-  // [1] 局域网 / Tailscale / Captive Wi-Fi 门户探测 -> 本地系统 DHCP DNS（仅此纯内网/门户集合，0 海外泄露）
-  nameserverPolicy["geosite:private"] = ["system"];
-{captive_policy_line}{reject_policy_line}  // [2] 用户自定义代理域名 -> 代理加密 DoH (#PROXY)，高于 @cn
-{proxy_policy_line}  // [2b] 用户自定义普通直连域名 + 海外大厂国内 CDN -> 国内纯 IP 加密 DoH (#DIRECT)
-{other_direct_policy_line}  nameserverPolicy["geosite:category-games@cn,microsoft@cn,apple@cn"] = CN_DOH.slice();
-  // [4] 海外 AI / GFW / 非中国域名 -> 代理加密 DoH (#PROXY)，先于 geosite:cn
-  nameserverPolicy["geosite:category-ai-!cn,gfw,geolocation-!cn"] = OVERSEAS_DOH.slice();
-  // [5] 其余国内域名 -> 国内纯 IP 加密 DoH (#DIRECT)
-  nameserverPolicy["geosite:cn"] = CN_DOH.slice();
-
-  const dnsConfig = {{
+  // 订阅不能指定引导 DNS、ECS、hosts 或旁路入站。私有节点请在可信本地配置中单独设置。
+  ["hosts", "rule-providers", "sub-rules", "listeners", "tunnels"].forEach(function (k) {{
+    delete config[k];
+  }});
+  config["allow-lan"] = false;
+  const policies = {js_block(policies)};
+  const denyDns = ["rcode://success"];
+  config.dns = {{
     enable: true,
     ipv6: false,
-    "use-hosts": hasKeptHosts,
+    "use-hosts": false,
+    "use-system-hosts": false,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
     "fake-ip-filter-mode": "blacklist",
-    "fake-ip-filter": [
-{fake_ip_js},
-    ],
-    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+    "fake-ip-filter": {js_block(fake_ip_filter)},
+    "default-nameserver": {json.dumps(BOOTSTRAP)},
     "respect-rules": true,
-    "proxy-server-nameserver": mergedProxyServerDns,
-    "direct-nameserver": CN_DOH.slice(),
+    "proxy-server-nameserver": empty ? denyDns : CN_DOH.slice(),
+    "direct-nameserver": empty ? denyDns : CN_DOH.slice(),
     "direct-nameserver-follow-policy": true,
-    nameserver: OVERSEAS_DOH.slice(),
-    "nameserver-policy": nameserverPolicy,
+    nameserver: empty ? denyDns : OVERSEAS_DOH.slice(),
+    "nameserver-policy": empty ? {{}} : policies,
   }};
-  if (Object.keys(proxyServerPolicy).length > 0) {{
-    dnsConfig["proxy-server-nameserver-policy"] = proxyServerPolicy;
+
+  // 空订阅不信任原始规则。关闭 Fake-IP 应答和自动更新，避免误以为外网可用。
+  if (empty) {{
+    config["geo-auto-update"] = false;
+    config.dns["enhanced-mode"] = "redir-host";
+    config.dns["fake-ip-filter"] = [];
+    config.rules = {js_block(empty_rules)};
+  }} else {{
+    config.rules = {js_block(rules)};
   }}
-  config["dns"] = dnsConfig;
-
-  // 清理机场自带的冗余 rule-providers，避免启动时拉取无用外部列表
-  delete config["rule-providers"];
-
-  // 7. 极简全自动进化分流规则
-  config["rules"] = [
-{chr(10).join(rules_js_lines)}
-  ];
-
   return config;
 }}
 """
 
 
 def build_mihomo_override_yaml(cfg):
-    """Standalone YAML override strictly for Mihomo / OpenClash (Meta) / Clash Meta for Android (CMFA)."""
-    direct_domains = cfg["direct_domains"]
-    proxy_domains = cfg["proxy_domains"]
-    reject_domains = cfg["reject_domains"]
-    captive_domains, other_direct_domains = split_direct_domains(cfg)
+    """Merge the isolated AI group alongside the caller's PROXY group."""
+    ai_filter = f"(?i:{INFO_NODE_PATTERN}|{AI_BLOCKED_EN_PATTERN})|(?-i:{AI_BLOCKED_STRICT_PATTERN})"
     fake_ip_filter = get_fake_ip_filter(cfg)
-    quic_overseas_rule = get_mihomo_quic_overseas_rule()
-
-    captive_domains_key = ",".join(f"+.{d}" for d in captive_domains)
-    other_direct_policy_key = ",".join(f"+.{d}" for d in other_direct_domains)
-    proxy_policy_key = ",".join(f"+.{d}" for d in proxy_domains)
-    reject_policy_key = ",".join(f"+.{d}" for d in reject_domains)
-
     lines = [
+        "# 模式：日常分流",
         "# Mihomo / OpenClash (Meta) / Clash Meta for Android (CMFA) 纯 YAML 规则覆写模板",
         "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
         "# 注意：本文件面向 Go Mihomo 内核（不适用于闭源 Stash）；主代理策略组名称严格区分大小写，需为 PROXY。",
-        "# 若原机场订阅含私有节点解析 DNS，请将机场原配置中的 proxy-server-nameserver-policy 合并保留。",
+        "# 替换完整 dns 和 rules 段。将 AI 专用组与现有 PROXY 组合并，勿覆盖 PROXY。",
         "",
         "mode: rule",
         "ipv6: true",
@@ -778,6 +571,14 @@ def build_mihomo_override_yaml(cfg):
         "profile:",
         "  store-selected: true",
         "  store-fake-ip: true",
+        "",
+        "proxy-groups:",
+        f"  - name: {AI_GROUP}",
+        "    type: select",
+        "    include-all: true",
+        "    empty-fallback: REJECT",
+        f"    exclude-filter: {json.dumps(ai_filter, ensure_ascii=False)}",
+        f"    exclude-type: {PROVIDER_EXCLUDE_TYPE}",
         "",
         "sniffer:",
         "  enable: true",
@@ -801,98 +602,26 @@ def build_mihomo_override_yaml(cfg):
         "  enable: true",
         "  ipv6: false",
         "  use-hosts: false",
+        "  use-system-hosts: false",
         "  enhanced-mode: fake-ip",
         "  fake-ip-range: 198.18.0.1/16",
         "  fake-ip-filter-mode: blacklist",
-        "  fake-ip-filter:",
-    ]
-    for item in fake_ip_filter:
-        lines.append(f"    - {json.dumps(item, ensure_ascii=False)}")
-    lines.extend([
-        "  default-nameserver:",
-        "    - 223.5.5.5",
-        "    - 119.29.29.29",
+        "  fake-ip-filter:" + ("" if fake_ip_filter else " []"),
+        *(f"    - {json.dumps(item)}" for item in fake_ip_filter),
+        "  default-nameserver: " + json.dumps(BOOTSTRAP),
         "  respect-rules: true",
-        "  proxy-server-nameserver:",
-        '    - "https://223.5.5.5/dns-query#DIRECT"',
-        '    - "https://1.12.12.12/dns-query#DIRECT"',
-        "  direct-nameserver:",
-        '    - "https://223.5.5.5/dns-query#DIRECT"',
-        '    - "https://1.12.12.12/dns-query#DIRECT"',
+        "  proxy-server-nameserver: " + json.dumps(CN_DOH),
+        "  direct-nameserver: " + json.dumps(CN_DOH),
         "  direct-nameserver-follow-policy: true",
-        "  nameserver:",
-        '    - "https://1.1.1.1/dns-query#PROXY"',
-        '    - "https://8.8.8.8/dns-query#PROXY"',
+        "  nameserver: " + json.dumps(REMOTE_DOH),
         "  nameserver-policy:",
-        '    "geosite:private":',
-        "      - system",
-    ])
-    if captive_domains_key:
-        lines.extend([
-            f"    {json.dumps(captive_domains_key, ensure_ascii=False)}:",
-            "      - system",
-        ])
-    if reject_policy_key:
-        lines.extend([
-            f"    {json.dumps(reject_policy_key, ensure_ascii=False)}:",
-            '      - "rcode://success"',
-        ])
-    if proxy_policy_key:
-        lines.extend([
-            f"    {json.dumps(proxy_policy_key, ensure_ascii=False)}:",
-            '      - "https://1.1.1.1/dns-query#PROXY"',
-            '      - "https://8.8.8.8/dns-query#PROXY"',
-        ])
-    if other_direct_policy_key:
-        lines.extend([
-            f"    {json.dumps(other_direct_policy_key, ensure_ascii=False)}:",
-            '      - "https://223.5.5.5/dns-query#DIRECT"',
-            '      - "https://1.12.12.12/dns-query#DIRECT"',
-        ])
-    lines.extend([
-        '    "geosite:category-games@cn,microsoft@cn,apple@cn":',
-        '      - "https://223.5.5.5/dns-query#DIRECT"',
-        '      - "https://1.12.12.12/dns-query#DIRECT"',
-        '    "geosite:category-ai-!cn,gfw,geolocation-!cn":',
-        '      - "https://1.1.1.1/dns-query#PROXY"',
-        '      - "https://8.8.8.8/dns-query#PROXY"',
-        '    "geosite:cn":',
-        '      - "https://223.5.5.5/dns-query#DIRECT"',
-        '      - "https://1.12.12.12/dns-query#DIRECT"',
-        "",
-        "rules:",
-        "  # [1] 局域网与私有地址直连",
-        "  - GEOSITE,private,DIRECT",
-        "  - GEOIP,private,DIRECT,no-resolve",
-    ])
-    if reject_domains or proxy_domains or direct_domains:
-        lines.append("  # [2] 用户自定义规则（来自 custom.yaml，优先级高于 @cn）")
-        for d in reject_domains:
-            lines.append(f"  - DOMAIN-SUFFIX,{d},REJECT")
-        for d in proxy_domains:
-            lines.append(f"  - DOMAIN-SUFFIX,{d},PROXY")
-        for d in direct_domains:
-            lines.append(f"  - DOMAIN-SUFFIX,{d},DIRECT")
-    lines.extend([
-        "  # [3] 微软 / 苹果 / Steam 国内 CDN 直连",
-        "  - GEOSITE,category-games@cn,DIRECT",
-        "  - GEOSITE,microsoft@cn,DIRECT",
-        "  - GEOSITE,apple@cn,DIRECT",
-        "  # [4] 海外 AI / GFW / 非中国域名优先（先精准拦截海外 QUIC）",
-        f"  - {json.dumps(quic_overseas_rule, ensure_ascii=False)}",
-        "  - GEOSITE,category-ai-!cn,PROXY",
-        "  - GEOSITE,gfw,PROXY",
-        "  - GEOSITE,geolocation-!cn,PROXY",
-        "  # [5] 国内域名 & 国内 IP 直连（含国内 IPv6 裸连；未收录域名由 #PROXY DNS 解析，0 泄露）",
-        "  - GEOSITE,cn,DIRECT",
-        "  - GEOIP,CN,DIRECT",
-        "  # [6] 拦截剩余海外裸 IPv6 + 拦截剩余海外 QUIC + 最终兜底代理",
-        "  - IP-CIDR6,::/0,REJECT,no-resolve",
-        '  - "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"',
-        "  - MATCH,PROXY",
-        "",
-    ])
-    return "\n".join(lines)
+    ]
+    for key, servers in dns_policies(cfg, AI_GROUP).items():
+        lines.append(f"    {json.dumps(key)}:")
+        lines.extend(f"      - {json.dumps(server)}" for server in servers)
+    lines.extend(["", "rules:"])
+    lines.extend("  - " + rule for rule in mihomo_rules(cfg, AI_GROUP))
+    return "\n".join(lines) + "\n"
 
 
 def build_v2rayn_routing(cfg):
@@ -1327,60 +1056,34 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
 
 
 def build_shadowrocket_conf(cfg):
-    # Output BOTH bare domain and *.domain for all direct_domains so root domains are matched too
-    direct_real_ips = []
-    for d in cfg["direct_domains"]:
-        direct_real_ips.append(d)
-        direct_real_ips.append(f"*.{d}")
-
-    real_ip_list = [
-        "*.lan",
-        "*.local",
-        "*.arpa",
-        "time.apple.com",
-        "time-ios.apple.com",
-        "time.asia.apple.com",
-        "time.windows.com",
-        "time1.cloud.tencent.com",
-        "ntp.aliyun.com",
-        "localhost.ptlogin2.qq.com",
-        "localhost.sec.qq.com",
-        "localhost.weixin.qq.com",
-        "localhost.work.weixin.qq.com",
-        "*.srv.nintendo.net",
-        "*.stun.playstation.net",
-    ]
-    for item in direct_real_ips:
-        if item not in real_ip_list:
-            real_ip_list.append(item)
-
+    # Supported DNS-over-PROXY fragments, with independent node bootstrap to avoid a loop.
     parts = [
-        "# Shadowrocket 一劳永逸极简自动进化配置（红队 0 DNS / 0 IPv6 泄露加固版）",
-        "# 由 proxy-rules-hub/scripts/build.py 自动生成，请勿直接手改，需调整自定义域名请修改 custom.yaml",
-        "# 说明：hijack-dns 劫持硬编码 53 端口 + 纯 IP DoH + #proxy 回退 + ipv6=true 配合 ::/0 REJECT 封堵 5G 双栈旁路泄露。",
-        "# 提示：因启用 dns-direct-system = false，极少数依赖路由器 DHCP 的酒店 Captive 门户或内网 *.lan 域名若打不开，可先暂停小火箭完成认证或在 [Host] 填静态 IP。",
-        "",
+        "# Shadowrocket · 日常分流",
+        "# 由 scripts/build.py 生成。在客户端使用配置模式，并选择可信节点。",
+        "# 仅节点域名使用直连加密引导。两个网站解析器都要求代理，可能影响国内 CDN。",
         "[General]",
-        "bypass-system = true",
-        "skip-proxy = 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.1, ::1, localhost, *.local, *.lan",
-        "bypass-tun = 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255/32",
+        "bypass-system = false",  # Legacy clients only. Modern iOS controls system exceptions.
         "hijack-dns = *:53",
-        "dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query",
-        "fallback-dns-server = https://1.1.1.1/dns-query#proxy, https://8.8.8.8/dns-query#proxy",
+        "proxy-dns-server = " + ", ".join(BOOTSTRAP),
+        "dns-server = https://1.1.1.1/dns-query#proxy",
+        "fallback-dns-server = https://8.8.8.8/dns-query#proxy",
         "ipv6 = true",
         "prefer-ipv6 = false",
         "dns-direct-system = false",
         "dns-fallback-system = false",
         "dns-direct-fallback-proxy = true",
-        "icmp-auto-reply = true",
-        "always-reject-url-rewrite = false",
-        "private-ip-answer = true",
+        "udp-policy-not-supported-behaviour = REJECT",
+        "private-ip-answer = false",
         "block-quic = all-proxy",
         "use-local-host-item-for-proxy = false",
-        f"always-real-ip = {', '.join(real_ip_list)}",
-        "",
     ]
-    parts.extend(_build_surge_style_rules(cfg, "FINAL,PROXY", include_overseas_quic_reject=False))
+    parts.extend(["always-real-ip = *.lan, *.local, *.arpa", ""])
+    rules = _build_surge_style_rules(cfg, "FINAL,PROXY")
+    # Keep high-value domains local even when remote lists fail to download.
+    rules = [line for line in rules if not line.startswith("#")]
+    idx = rules.index(f"RULE-SET,{APPLE_RULES_URLS['steam_cn']},DIRECT")
+    rules[idx:idx] = [f"DOMAIN-SUFFIX,{d},PROXY" for d in AI_SUFFIXES]
+    parts.extend(rules)
     parts.extend(["", "[Host]", "localhost = 127.0.0.1", ""])
     return "\n".join(parts)
 

@@ -1,12 +1,9 @@
 <#
 .SYNOPSIS
   AI-TUN-Guard: Zero-burden Windows Firewall TUN-only Fail-Closed lock for AI desktop apps.
-  - Protects ChatGPT (OpenAI.Codex), Claude, Gemini, and Antigravity.
-  - Blocks direct outbound traffic on all physical/non-TUN interfaces (0ms kernel drop) while
-    allowing Clash Verge Rev TUN (198.18.0.1/30), optional v2rayN TUN (172.18.0.1/30, 172.19.0.1/30),
-    IPv6 TUN (fdfe:dcba:9876::/126), and localhost loopback (127.0.0.0/8, ::1).
-  - Atomic diff-only sync: zero firewall churn when unchanged, zero-gap updates when apps auto-upgrade.
-  - 100% clean uninstall: single firewall group ('AI-TUN-Guard') + single scheduled task ('AI-TUN-Guard-Sync').
+  - Protects configured AI applications by executable path and local source address.
+  - SYSTEM runs a protected copy. New executable paths require a successful sync.
+  - Reinstall with enable. Do not uninstall first.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\AiTunGuard.ps1 -Action status
@@ -17,7 +14,7 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet("enable", "sync", "disable", "status", "uninstall", "dryrun")]
+    [ValidateSet("enable", "sync", "disable", "status", "uninstall", "dryrun", "verify")]
     [string]$Action = "status",
 
     [string]$ConfigPath = "",
@@ -38,6 +35,13 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
 
 $FirewallGroup = "AI-TUN-Guard"
 $TaskName = "AI-TUN-Guard-Sync"
+$InstallDir = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "AI-TUN-Guard"
+$InstalledScript = Join-Path $InstallDir "AiTunGuard.ps1"
+$InstalledConfig = Join-Path $InstallDir "config.json"
+$PowerShellExe = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+$TaskArguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $InstalledScript + '" -Action sync -Silent'
+$TrustedSids = @("S-1-5-18", "S-1-5-32-544")
+$script:ScanFailed = $false
 
 function Write-Info([string]$Msg) {
     if (-not $Silent) { Write-Host $Msg }
@@ -56,11 +60,19 @@ function Assert-Admin {
 }
 
 function Load-GuardConfig {
-    if (-not (Test-Path $ConfigPath)) {
+    if (-not (Test-Path -LiteralPath $ConfigPath)) {
         throw "Config file not found: $ConfigPath"
     }
-    $raw = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
+    $raw = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
     $cfg = $raw | ConvertFrom-Json
+    if (-not $cfg.enabled_apps -or $cfg.allow_v2rayn_tun -isnot [bool]) {
+        throw "Invalid guard configuration."
+    }
+    foreach ($name in $cfg.enabled_apps) {
+        if ($name -notin @("ChatGPT", "Claude", "Gemini", "Antigravity")) {
+            throw "Unsupported app in guard configuration."
+        }
+    }
     return $cfg
 }
 
@@ -99,29 +111,29 @@ function Get-BlockedLocalAddresses([bool]$AllowV2raynTun) {
 }
 
 function Get-AppxPackagesSafe([string]$NamePattern) {
-    $pkgs = @()
     try {
         if (Test-IsAdmin) {
-            $pkgs = @(Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $NamePattern })
+            Get-AppxPackage -AllUsers -Name $NamePattern -ErrorAction Stop
+        } else {
+            Get-AppxPackage -Name $NamePattern -ErrorAction Stop
         }
-    } catch { }
-    if ($pkgs.Count -eq 0) {
-        try {
-            $pkgs = @(Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Name -like $NamePattern })
-        } catch { }
+    } catch {
+        $script:ScanFailed = $true
+        Write-Warning "Unable to enumerate $NamePattern. Existing protection will be retained."
     }
-    return $pkgs
 }
 
 function Collect-ExesFromDir([string]$DirPath) {
-    if (-not $DirPath -or -not (Test-Path $DirPath)) {
-        return @()
-    }
-    return @(
-        Get-ChildItem -Path $DirPath -Recurse -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+    if (-not $DirPath) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $DirPath -PathType Container -ErrorAction Stop)) { return }
+        Get-ChildItem -LiteralPath $DirPath -Recurse -Filter "*.exe" -File -ErrorAction Stop |
             Where-Object { $_.Name -notlike "Uninstall*.exe" } |
             Select-Object -ExpandProperty FullName
-    )
+    } catch {
+        $script:ScanFailed = $true
+        Write-Warning "Incomplete scan of $DirPath. Existing protection will be retained."
+    }
 }
 
 function Resolve-TargetExecutables($Cfg) {
@@ -150,7 +162,7 @@ function Resolve-TargetExecutables($Cfg) {
                 $found += Collect-ExesFromDir (Join-Path $roamingAppData "Claude\claude-code")
                 $pkgRoot = Join-Path $localAppData "Packages"
                 if (Test-Path $pkgRoot) {
-                    Get-ChildItem -Path $pkgRoot -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue | ForEach-Object {
+                    Get-ChildItem -LiteralPath $pkgRoot -Directory -Filter "Claude_*" -ErrorAction Stop | ForEach-Object {
                         $found += Collect-ExesFromDir (Join-Path $_.FullName "LocalCache\Roaming")
                     }
                 }
@@ -166,7 +178,7 @@ function Resolve-TargetExecutables($Cfg) {
             }
         }
 
-        $uniqueExes = @($found | Sort-Object -Unique)
+        $uniqueExes = @($found | Where-Object { $_ } | Sort-Object -Unique)
         foreach ($exe in $uniqueExes) {
             [void]$results.Add([PSCustomObject]@{
                 App  = $appName
@@ -178,13 +190,92 @@ function Resolve-TargetExecutables($Cfg) {
     return @($results)
 }
 
-function Register-AutoSyncTask($Cfg) {
-    $scriptFull = $ScriptFullPath
-    $cfgFull = (Resolve-Path $ConfigPath).Path
-    $effectiveProfile = Get-EffectiveUserProfile $Cfg
-    $argLine = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$scriptFull`" -Action sync -ConfigPath `"$cfgFull`" -UserProfilePath `"$effectiveProfile`" -Silent"
+function Assert-ProtectedPath([string]$Path, [bool]$Directory) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.PSIsContainer -ne $Directory -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unexpected object or reparse point at $Path"
+    }
+    $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $TrustedSids) {
+        throw "Untrusted owner at $Path"
+    }
+    if ($Directory -and -not $acl.AreAccessRulesProtected) { throw "Inherited directory ACL at $Path" }
+    $granted = @{}
+    foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        $sid = $ace.IdentityReference.Value
+        if ($sid -notin $TrustedSids -or $ace.AccessControlType -ne "Allow" -or
+            $ace.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl) {
+            throw "Unexpected access rule at $Path"
+        }
+        if ($Directory -and ($ace.InheritanceFlags -band 3) -ne 3) { throw "Missing child protection at $Path" }
+        if ($ace.PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) { throw "Bad ACL propagation at $Path" }
+        $granted[$sid] = $true
+    }
+    if ($granted.Count -ne 2) { throw "Expected SYSTEM and Administrators at $Path" }
+}
 
-    $taskAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $argLine
+function Install-GuardFiles($Cfg) {
+    Assert-Admin
+    if (-not [Environment]::Is64BitProcess) { throw "Use 64-bit Windows PowerShell." }
+    # Program Files is an administrator-owned parent. Never take over a pre-existing unsafe directory.
+    if (-not (Test-Path -LiteralPath $InstallDir)) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner([Security.Principal.SecurityIdentifier]::new("S-1-5-32-544"))
+        foreach ($sid in $TrustedSids) {
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($sid), "FullControl",
+                "ContainerInherit, ObjectInherit", "None", "Allow")
+            $acl.AddAccessRule($rule)
+        }
+        $directory = [IO.DirectoryInfo]::new($InstallDir)
+        if ($PSVersionTable.PSEdition -eq "Desktop") {
+            $directory.Create($acl)
+        } else {
+            [IO.FileSystemAclExtensions]::Create($directory, $acl)
+        }
+    }
+    Assert-ProtectedPath $InstallDir $true
+    $profilePath = Get-EffectiveUserProfile $Cfg
+    $frozen = [ordered]@{
+        enabled_apps = @($Cfg.enabled_apps)
+        allow_v2rayn_tun = $Cfg.allow_v2rayn_tun
+        user_profile = $profilePath
+    }
+    # Stage both files under the protected ACL. Never copy source ACLs or follow symlinks.
+    $files = [ordered]@{}
+    $files[$InstalledConfig] = [Text.Encoding]::UTF8.GetBytes(($frozen | ConvertTo-Json))
+    $files[$InstalledScript] = [IO.File]::ReadAllBytes($ScriptFullPath)
+    foreach ($dest in $files.Keys) {
+        $tmp = Join-Path $InstallDir ([IO.Path]::GetRandomFileName())
+        try {
+            [IO.File]::WriteAllBytes($tmp, $files[$dest])
+            $fileAcl = Get-Acl -LiteralPath $tmp
+            $fileAcl.SetOwner([Security.Principal.SecurityIdentifier]::new("S-1-5-32-544"))
+            Set-Acl -LiteralPath $tmp -AclObject $fileAcl -ErrorAction Stop
+            Assert-ProtectedPath $tmp $false
+            if (Test-Path -LiteralPath $dest) {
+                Assert-ProtectedPath $dest $false
+                [IO.File]::Replace($tmp, $dest, [System.Management.Automation.Language.NullString]::Value)
+            } else {
+                [IO.File]::Move($tmp, $dest)
+            }
+            Assert-ProtectedPath $dest $false
+        } finally {
+            if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+        }
+    }
+}
+
+function Assert-GuardFiles {
+    Assert-ProtectedPath $InstallDir $true
+    Assert-ProtectedPath $InstalledScript $false
+    Assert-ProtectedPath $InstalledConfig $false
+}
+
+function Register-AutoSyncTask {
+    Assert-GuardFiles
+    $taskAction = New-ScheduledTaskAction -Execute $PowerShellExe -Argument $TaskArguments -WorkingDirectory $InstallDir
 
     # 1) At every logon (covers all 4 apps on boot/login)
     $triggerLogon = New-ScheduledTaskTrigger -AtLogOn
@@ -217,9 +308,11 @@ function Register-AutoSyncTask($Cfg) {
         -Force | Out-Null
 }
 
-function Sync-FirewallRules($Cfg, [bool]$RegisterTask) {
+function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $false) {
     Assert-Admin
+    $script:ScanFailed = $false
     $targets = @(Resolve-TargetExecutables $Cfg)
+    if (-not $targets.Count) { throw "No target executables found. Existing firewall rules retained." }
     $allowV2 = [bool]$Cfg.allow_v2rayn_tun
     $blockedAddrs = Get-BlockedLocalAddresses -AllowV2raynTun $allowV2
     $expectedAddrSig = ($blockedAddrs | Sort-Object) -join "|"
@@ -231,13 +324,14 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask) {
     }
 
     # Inspect existing rules in our dedicated group for atomic diff-only sync
-    $existingRules = @(Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue)
+    $store = if ($VerifyOnly) { "ActiveStore" } else { "PersistentStore" }
+    $existingRules = @(Get-NetFirewallRule -PolicyStore $store -ErrorAction Stop | Where-Object { $_.Group -eq $FirewallGroup })
     $validExistingPaths = @{}
     $staleRules = New-Object System.Collections.ArrayList
 
     foreach ($rule in $existingRules) {
-        $appFilter = $rule | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
-        $addrFilter = $rule | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue
+        $appFilter = $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop
+        $addrFilter = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop
         $progPath = if ($appFilter -and $appFilter.Program) { [string]$appFilter.Program } else { "" }
         $key = $progPath.ToLowerInvariant()
         $ruleAddrSig = if ($addrFilter -and $addrFilter.LocalAddress) { (@($addrFilter.LocalAddress) | Sort-Object) -join "|" } else { "" }
@@ -254,15 +348,35 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask) {
 
         if ($isMatching) {
             if ($rule.Enabled -ne "True") {
+                if ($VerifyOnly) { continue }
                 $rule | Enable-NetFirewallRule -ErrorAction Stop
             }
             $validExistingPaths[$key] = $true
         } else {
-            [void]$staleRules.Add($rule)
+            # A scan may be partial even with no error (for example during an MSIX upgrade).
+            # Keep unobserved paths unless the same executable has replacement protection.
+            if ($key -and $desiredByPath.ContainsKey($key)) {
+                [void]$staleRules.Add($rule)
+            } elseif (-not $VerifyOnly -and $key -and $rule.DisplayName -match '^AI-TUN-Guard \[([^\]]+)\]') {
+                $appName = $Matches[1]
+                if ($appName -in @($targets.App) -and -not (Test-Path -LiteralPath $progPath -ErrorAction Stop)) {
+                    [void]$staleRules.Add($rule)
+                }
+            }
         }
     }
 
-    # Atomic zero-gap order: (1) add missing/new version rules FIRST, (2) remove stale/old version rules LAST
+    if ($VerifyOnly) {
+        if ($script:ScanFailed -or $validExistingPaths.Count -ne $desiredByPath.Count) {
+            throw "Scan incomplete or protection missing: $($validExistingPaths.Count)/$($desiredByPath.Count) verified."
+        }
+        Write-Info "[OK] Active outbound protection for $($validExistingPaths.Count) discovered executable(s)."
+        foreach ($name in $Cfg.enabled_apps) {
+            if ($name -notin @($targets.App)) { Write-Warning "No executable discovered for $name." }
+        }
+        return
+    }
+    # Add before removing. No removal on incomplete scans or failed additions.
     $added = 0
     foreach ($key in $desiredByPath.Keys) {
         if (-not $validExistingPaths.ContainsKey($key)) {
@@ -284,7 +398,7 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask) {
     }
 
     $removed = 0
-    if ($staleRules.Count -gt 0) {
+    if (-not $script:ScanFailed -and $staleRules.Count -gt 0) {
         foreach ($sr in $staleRules) {
             $sr | Remove-NetFirewallRule -ErrorAction Stop
             $removed++
@@ -292,13 +406,14 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask) {
     }
 
     if ($RegisterTask) {
-        Register-AutoSyncTask -Cfg $Cfg
+        Register-AutoSyncTask
     }
 
+    if ($script:ScanFailed) { throw "Incomplete scan. Existing rules retained; retry sync." }
     if ($added -eq 0 -and $removed -eq 0) {
         Write-Info "[OK] All $($desiredByPath.Count) outbound fail-closed rule(s) already up to date (0 changes)."
     } else {
-        Write-Info "[OK] Atomic sync complete: Total=$($desiredByPath.Count) (Added=$added, Removed=$removed) in group '$FirewallGroup'."
+        Write-Info "[OK] Sync complete: Total=$($desiredByPath.Count) (Added=$added, Removed=$removed) in group '$FirewallGroup'."
     }
     if ($RegisterTask) {
         Write-Info "[OK] Scheduled task '$TaskName' registered (AtLogOn + MSIX Event 400 + Hourly Diff Check)."
@@ -315,9 +430,9 @@ function Disable-Guard {
         Write-Info "[INFO] No firewall rules found in group '$FirewallGroup'."
     }
 
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction SilentlyContinue
     if ($task) {
-        Disable-ScheduledTask -TaskName $TaskName | Out-Null
+        Disable-ScheduledTask -TaskName $TaskName -TaskPath "\" | Out-Null
         Write-Info "[PAUSED] Disabled scheduled task '$TaskName' (will not re-enable on reboot)."
     }
 }
@@ -332,17 +447,49 @@ function Uninstall-Guard {
         Write-Info "[OK] No firewall rules remained in group '$FirewallGroup'."
     }
 
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction SilentlyContinue
     if ($task) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+        Unregister-ScheduledTask -TaskName $TaskName -TaskPath "\" -Confirm:$false
         Write-Info "[REMOVED] Unregistered scheduled task '$TaskName'."
     } else {
         Write-Info "[OK] No scheduled task '$TaskName' remained."
     }
 
+    if (Test-Path -LiteralPath $InstallDir) {
+        Assert-ProtectedPath $InstallDir $true
+        foreach ($file in @($InstalledConfig, $InstalledScript)) {
+            if (Test-Path -LiteralPath $file) {
+                Assert-ProtectedPath $file $false
+                Remove-Item -LiteralPath $file -Force -ErrorAction Stop
+            }
+        }
+        if (-not @(Get-ChildItem -LiteralPath $InstallDir -Force).Count) {
+            [IO.Directory]::Delete($InstallDir, $false)
+        }
+    }
     $leftRules = @(Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue)
     $leftTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     Write-Info "[CLEAN] Verification: Rules=$($leftRules.Count), ScheduledTask=$(if ($leftTask) { 'Present' } else { 'None' })."
+}
+
+function Test-GuardInstallation {
+    Assert-Admin
+    Assert-GuardFiles
+    if ((Get-FileHash -LiteralPath $ScriptFullPath).Hash -ne (Get-FileHash -LiteralPath $InstalledScript).Hash) {
+        throw "Installed script differs from this copy. Re-run enable."
+    }
+    $task = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction Stop
+    if ($task.State -eq "Disabled" -or $task.Principal.UserId -notin @("SYSTEM", "NT AUTHORITY\SYSTEM", "S-1-5-18") -or
+        @($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $PowerShellExe -or
+        $task.Actions[0].Arguments -ne $TaskArguments -or $task.Actions[0].WorkingDirectory -ne $InstallDir) {
+        throw "Unexpected task identity, state or command."
+    }
+    if (@(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.Enabled -ne "True" }).Count) {
+        throw "At least one firewall profile is disabled."
+    }
+    Write-Info "[OK] Protected ACLs, script hash, SYSTEM task and firewall profiles verified."
+    $installed = Get-Content -LiteralPath $InstalledConfig -Raw -Encoding UTF8 | ConvertFrom-Json
+    Sync-FirewallRules -Cfg $installed -RegisterTask $false -VerifyOnly $true
 }
 
 function Show-Status($Cfg) {
@@ -367,7 +514,7 @@ function Show-Status($Cfg) {
     $disabledCount = @($rules | Where-Object { $_.Enabled -eq "False" }).Count
     Write-Info "Firewall Rules  : Total=$($rules.Count) (Enabled=$enabledCount, Disabled=$disabledCount)"
 
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction SilentlyContinue
     if ($task) {
         Write-Info "Auto-Sync Task  : $($task.State) ($TaskName)"
     } else {
@@ -393,10 +540,22 @@ function Show-Status($Cfg) {
     }
 }
 
+if ($Action -eq "sync") {
+    Assert-Admin
+    if ($ScriptFullPath -ne $InstalledScript -or $ConfigPath -ne $InstalledConfig -or $UserProfilePath) {
+        throw "Untrusted legacy sync path. Run enable once as administrator."
+    }
+    Assert-GuardFiles
+}
+if ($Action -eq "verify") {
+    Test-GuardInstallation
+    return
+}
 $cfg = Load-GuardConfig
 
 switch ($Action) {
     "enable" {
+        Install-GuardFiles -Cfg $cfg
         Sync-FirewallRules -Cfg $cfg -RegisterTask $true
         Show-Status -Cfg $cfg
     }

@@ -56,7 +56,7 @@ class CustomYamlParserTests(unittest.TestCase):
             "reject_domains": ["ads.example.net", "tracker.example.net"],
         }
         js = builder.build_clash_verge_script(cfg)
-        self.assertIn('nameserverPolicy["+.ads.example.net,+.tracker.example.net"] = ["rcode://success"];', js)
+        self.assertRegex(js, r'"\+\.ads\.example\.net,\+\.tracker\.example\.net":\s*\[\s*"rcode://success"\s*\]')
         self.assertIn('"DOMAIN-SUFFIX,ads.example.net,REJECT",', js)
 
         ym = builder.build_mihomo_override_yaml(cfg)
@@ -104,6 +104,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             "surge/rules-snippet.conf": builder.build_surge_snippet(self.cfg),
             "loon/rules-snippet.conf": builder.build_loon_snippet(self.cfg),
         }
+        actual_files = {p.relative_to(self.dist).as_posix() for p in self.dist.rglob("*") if p.is_file()}
+        self.assertEqual(actual_files, set(expected))
         for rel, content in expected.items():
             self.assertEqual(
                 self._read(rel),
@@ -209,9 +211,9 @@ class GeneratedDistRegressionTests(unittest.TestCase):
                 f"IP-CIDR6,::/0,REJECT must come AFTER GEOIP,CN,DIRECT in {rel} so domestic CN IPv6 PCDN works",
             )
 
-        self.assertIn("proxy-server-nameserver-policy", js)
+        self.assertNotIn("proxy-server-nameserver-policy", js)
         self.assertIn("exclude-filter", js)
-        self.assertIn("policyKeyMatchesProxyServer", js)
+        self.assertNotIn("ensureDirectTag", js)
         self.assertIn("(?-i:", js)
         self.assertIn('"direct-nameserver-follow-policy": true', js)
         self.assertIn("direct-nameserver-follow-policy: true", yaml_txt)
@@ -291,138 +293,6 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             "BY-01",
         ):
             self.assertTrue(is_blocked(should_block), f"Failed to block restricted AI node: {should_block}")
-
-        # If Node.js is available locally, syntax-check AND functionally test Script.js runtime behavior
-        if shutil.which("node"):
-            script_path = str(self.dist / "clash-verge/Script.js")
-            res = subprocess.run(["node", "--check", script_path], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, f"node --check failed: {res.stderr}")
-
-            harness = r"""
-const fs = require('fs');
-const vm = require('vm');
-const assert = require('assert');
-const code = fs.readFileSync(process.argv[1], 'utf8');
-const ctx = {};
-vm.createContext(ctx);
-vm.runInContext(code, ctx);
-
-// 1. ensureDirectTag must NOT corrupt system / dhcp:// / ipv4:port / [ipv6]:port / bare IPv6, and must replace #PROXY with #DIRECT
-assert.strictEqual(ctx.ensureDirectTag('system'), 'system');
-assert.strictEqual(ctx.ensureDirectTag('system://'), 'system://');
-assert.strictEqual(ctx.ensureDirectTag('dhcp://system'), 'dhcp://system');
-assert.strictEqual(ctx.ensureDirectTag('dhcp://en0'), 'dhcp://en0');
-assert.strictEqual(ctx.ensureDirectTag('2400:3200::1'), 'udp://[2400:3200::1]#DIRECT');
-assert.strictEqual(ctx.ensureDirectTag('[2400:3200::1]:53'), 'udp://[2400:3200::1]:53#DIRECT');
-assert.strictEqual(ctx.ensureDirectTag('223.5.5.5'), '223.5.5.5#DIRECT');
-assert.strictEqual(ctx.ensureDirectTag('223.5.5.5:53'), '223.5.5.5:53#DIRECT');
-assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#DIRECT'), 'https://223.5.5.5/dns-query#DIRECT');
-assert.strictEqual(ctx.ensureDirectTag('https://223.5.5.5/dns-query#h3=true'), 'https://223.5.5.5/dns-query#DIRECT&h3=true');
-assert.strictEqual(ctx.ensureDirectTag('https://1.1.1.1/dns-query#PROXY&h3=true'), 'https://1.1.1.1/dns-query#DIRECT&h3=true');
-
-// 2. Standard multi-node config with system/dhcp/ip:port proxy-server-nameserver, direct-type decoy node & no tun block
-const out1 = ctx.main({
-  proxies: [
-    { name: 'hk-01', server: 'node1.example.net' },
-    { name: 'US-01 CN2', server: 'node2.example.net' },
-    { name: 'CAN-01 Toronto', server: 'node3.example.net' },
-    { name: '美国-大流量-01', server: 'node4.example.net' },
-    { name: '机场内置直连', type: 'direct' },
-    { name: 'DIRECT', type: 'direct' },
-  ],
-  dns: {
-    'proxy-server-nameserver': ['system', 'dhcp://system', '2400:3200::1', '223.5.5.5:53'],
-  },
-});
-assert.strictEqual(out1.dns['direct-nameserver-follow-policy'], true);
-assert.ok(out1.dns['proxy-server-nameserver'].includes('system'));
-assert.ok(out1.dns['proxy-server-nameserver'].includes('dhcp://system'));
-assert.ok(out1.dns['proxy-server-nameserver'].includes('udp://[2400:3200::1]#DIRECT'));
-assert.ok(out1.dns['proxy-server-nameserver'].includes('223.5.5.5:53#DIRECT'));
-assert.strictEqual(out1.tun.enable, undefined);
-assert.strictEqual(out1.tun.device, undefined);
-assert.ok(out1.tun['route-exclude-address'].includes('100.64.0.0/10'));
-assert.ok(out1.tun['route-exclude-address'].includes('fd7a:115c:a1e0::/48'));
-const ai1 = out1['proxy-groups'].find((g) => g.name === 'AI 专用');
-assert.ok(ai1, 'AI 专用 group should exist');
-assert.ok(!ai1.proxies.includes('hk-01'), 'lowercase hk-01 must be excluded');
-assert.ok(ai1.proxies.includes('US-01 CN2'));
-assert.ok(ai1.proxies.includes('CAN-01 Toronto'));
-assert.ok(ai1.proxies.includes('美国-大流量-01'));
-// Layer-1 Fail-Closed: every group sets empty-fallback=REJECT, contains no DIRECT or direct-type decoy node, and GLOBAL puts PROXY first with all custom groups listed
-for (const g of out1['proxy-groups']) {
-  assert.strictEqual(g['empty-fallback'], 'REJECT', `${g.name} must set empty-fallback=REJECT`);
-  if (Array.isArray(g.proxies)) {
-    assert.ok(!g.proxies.includes('DIRECT'), `${g.name} must not include DIRECT`);
-    assert.ok(!g.proxies.includes('机场内置直连'), `${g.name} must strip type:direct decoy nodes`);
-  }
-}
-const global1 = out1['proxy-groups'].find((g) => g.name === 'GLOBAL');
-assert.ok(global1, 'GLOBAL group must be explicitly defined');
-assert.deepStrictEqual(
-  JSON.parse(JSON.stringify(global1.proxies.slice(0, 4))),
-  ['PROXY', 'AI 专用', '故障转移', '最低延迟']
-);
-
-// 3. Pure proxy-providers subscription: AI group must not default to PROXY, all groups enforce empty-fallback=REJECT & no DIRECT; provider policy, route-exclude & hosts kept
-const out2 = ctx.main({
-  'proxy-providers': { sub1: { url: 'https://sub.provider.test/list' } },
-  tun: { enable: true, device: 'utun9', 'route-exclude-address': ['192.168.50.0/24'] },
-  hosts: { 'sub.provider.test': '1.2.3.4', 'dirty.example.com': '9.9.9.9' },
-  dns: {
-    'proxy-server-nameserver-policy': { '+.internal.airport': ['119.29.29.29', 'system'] },
-  },
-});
-assert.strictEqual(out2.tun.enable, true);
-assert.strictEqual(out2.tun.device, 'utun9');
-assert.ok(out2.tun['route-exclude-address'].includes('100.64.0.0/10'));
-assert.ok(out2.tun['route-exclude-address'].includes('192.168.50.0/24'));
-assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.hosts)), { 'sub.provider.test': '1.2.3.4' });
-assert.deepStrictEqual(JSON.parse(JSON.stringify(out2.dns['proxy-server-nameserver-policy']['+.internal.airport'])), ['119.29.29.29#DIRECT', 'system']);
-const ai2 = out2['proxy-groups'].find((g) => g.name === 'AI 专用');
-assert.strictEqual(ai2.proxies, undefined, 'pure provider AI group must not prepend PROXY ahead of use');
-assert.deepStrictEqual(JSON.parse(JSON.stringify(ai2.use)), ['sub1']);
-for (const g of out2['proxy-groups']) {
-  assert.strictEqual(g['empty-fallback'], 'REJECT', `pure provider ${g.name} must set empty-fallback=REJECT`);
-  assert.strictEqual(g['exclude-type'], 'Direct|Reject|RejectDrop|Compatible|Pass|PassRule', `pure provider ${g.name} must block direct/builtin types`);
-  if (Array.isArray(g.proxies)) {
-    assert.ok(!g.proxies.includes('DIRECT'), `pure provider ${g.name} must not include DIRECT`);
-  }
-}
-const global2 = out2['proxy-groups'].find((g) => g.name === 'GLOBAL');
-assert.ok(global2, 'pure provider must define GLOBAL');
-assert.deepStrictEqual(JSON.parse(JSON.stringify(global2.proxies)), ['PROXY', 'AI 专用', '故障转移', '最低延迟']);
-assert.deepStrictEqual(JSON.parse(JSON.stringify(global2.use)), ['sub1']);
-
-// 4. Clash Verge Rev v2.5+ app-managed TUN & single-node fail-closed: preserve GUI keys, no DIRECT in PROXY or GLOBAL
-const out3 = ctx.main({
-  proxies: [{ name: 'SG-01', server: 'sg.example.net' }],
-  tun: {
-    enable: true,
-    device: 'Mihomo',
-    mtu: 1500,
-    'dns-mode': '',
-    'route-exclude-address': [],
-    'future-gui-field': 'keep-me',
-  },
-});
-assert.strictEqual(out3.tun.enable, true);
-assert.strictEqual(out3.tun.device, 'Mihomo');
-assert.strictEqual(out3.tun.mtu, 1500);
-assert.strictEqual(out3.tun['dns-mode'], '');
-assert.deepStrictEqual(JSON.parse(JSON.stringify(out3.tun['route-exclude-address'])), []);
-assert.strictEqual(out3.tun['future-gui-field'], 'keep-me');
-assert.deepStrictEqual(JSON.parse(JSON.stringify(out3.tun['inet6-address'])), ['fdfe:dcba:9876::1/126']);
-assert.strictEqual(out3.tun['endpoint-independent-nat'], true);
-const proxy3 = out3['proxy-groups'].find((g) => g.name === 'PROXY');
-const global3 = out3['proxy-groups'].find((g) => g.name === 'GLOBAL');
-assert.deepStrictEqual(JSON.parse(JSON.stringify(proxy3.proxies)), ['SG-01']);
-assert.strictEqual(proxy3['empty-fallback'], 'REJECT');
-assert.deepStrictEqual(JSON.parse(JSON.stringify(global3.proxies)), ['PROXY', 'SG-01']);
-assert.strictEqual(global3['empty-fallback'], 'REJECT');
-"""
-            res_run = subprocess.run(["node", "-e", harness, script_path], capture_output=True, text=True)
-            self.assertEqual(res_run.returncode, 0, f"Script.js runtime tests failed:\n{res_run.stderr}")
 
     def test_shadowrocket_surge_loon_p0_gates_and_ipv6_order(self) -> None:
         sr = self._read("shadowrocket/rules.conf")

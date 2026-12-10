@@ -1,7 +1,7 @@
 # ============================================================
 # proxy-rules-hub —— 唯一需要手动编辑的自定义规则源
 # 修改后本地运行 `python scripts/build.py` 或直接推到 GitHub，
-# GitHub Actions 会自动同步生成 7 大生态、9 份最新产物到 dist/ 目录：
+# GitHub Actions 会自动同步生成 7 大生态、9 份产物到 dist/ 目录：
 #   - dist/clash-verge/Script.js         (Clash Verge Rev / Mihomo Party / FlClash)
 #   - dist/mihomo/override.yaml          (OpenClash Meta / CMFA / 任意 Mihomo 内核)
 #   - dist/v2rayn/routing.json           (v2rayN / v2rayNG 路由)

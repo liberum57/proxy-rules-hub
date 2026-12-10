@@ -1,0 +1,102 @@
+# Offline, non-elevated test. Extract functions only, never dispatch an installer action.
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$source = Join-Path $PSScriptRoot "..\tools\windows-ai-tun-guard\AiTunGuard.ps1"
+$tokens = $errors = $null
+$tree = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+foreach ($fn in $tree.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]}, $false)) {
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$Silent = $true
+$FirewallGroup = "TEST"
+$cfg = [pscustomobject]@{enabled_apps = @("ChatGPT"); allow_v2rayn_tun = $false}
+$testPath = 'C:\dummy-test\app.exe'
+$script:events = @()
+$script:case = "empty"
+function Assert-Admin {}
+function Resolve-TargetExecutables($Cfg) {
+    if ($script:case -eq "empty") { return }
+    if ($script:case -eq "partial") { $script:ScanFailed = $true }
+    [pscustomobject]@{App="ChatGPT";Path=$testPath}
+}
+function Get-NetFirewallRule($PolicyStore,$ErrorAction) {
+    [pscustomobject]@{Group="TEST"; Enabled="True"; Action="Block"; Profile="Any"; Direction="Outbound";
+                      DisplayName="AI-TUN-Guard [ChatGPT] app.exe"}
+}
+function Get-NetFirewallAddressFilter($ErrorAction) {
+    $addrs = if ($script:case -eq "current") { Get-BlockedLocalAddresses $false } else { @("old") }
+    [pscustomobject]@{LocalAddress=$addrs}
+}
+function Get-NetFirewallApplicationFilter($ErrorAction) {
+    [pscustomobject]@{Program=$testPath}
+}
+function New-NetFirewallRule {
+    $script:events += "add"
+    if ($script:case -eq "add-failed") { throw "Simulated add failure" }
+}
+function Remove-NetFirewallRule { $script:events += "remove" }
+function Enable-NetFirewallRule { throw "Unexpected enable" }
+function Register-AutoSyncTask { throw "Unexpected registration" }
+foreach ($scenario in @("empty", "partial", "add-failed", "current", "changed", "verify-bad")) {
+    $script:case = $scenario
+    $script:events = @()
+    $failed = $false
+    $why = "none"
+    try { Sync-FirewallRules -Cfg $cfg -RegisterTask $false -VerifyOnly ($scenario -eq "verify-bad") }
+    catch { $failed = $true; $why = $_.Exception.Message }
+    $expectedFailure = $scenario -in @("empty", "partial", "add-failed", "verify-bad")
+    if ($failed -ne $expectedFailure) { throw "Unexpected result for $scenario (failure=$failed): $why" }
+    $expected = switch ($scenario) {
+        "changed" { "add,remove" }
+        "partial" { "add" }
+        "add-failed" { "add" }
+        default { "" }
+    }
+    if (($script:events -join ",") -ne $expected) { throw "Unexpected writes for $scenario -> $script:events" }
+}
+# Validate the command construction without touching Task Scheduler.
+$InstallDir = 'C:\Program Files\AI-TUN-Guard'
+$InstalledScript = Join-Path $InstallDir 'AiTunGuard.ps1'
+$PowerShellExe = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
+$TaskArguments = $tree.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$TaskArguments'},$false)
+. ([scriptblock]::Create($TaskArguments.Extent.Text))
+if ($TaskArguments -ne ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $InstalledScript + '" -Action sync -Silent')) {
+    throw "Untrusted task arguments"
+}
+
+# Exercise the real ACL validator with in-memory Windows security descriptors.
+$TrustedSids = @("S-1-5-18", "S-1-5-32-544")
+$script:dir = $true
+$script:attrs = [IO.FileAttributes]::Directory
+function Get-Item($LiteralPath, [switch]$Force, $ErrorAction) {
+    [pscustomobject]@{PSIsContainer=$script:dir; Attributes=$script:attrs}
+}
+function Get-Acl($LiteralPath,$ErrorAction) { $script:descriptor }
+function Expect-Denied {
+    try { Assert-ProtectedPath "mock" $script:dir }
+    catch { return }
+    throw "Unexpected trust of unsafe file/directory"
+}
+$script:descriptor = [Security.AccessControl.DirectorySecurity]::new()
+$script:descriptor.SetAccessRuleProtection($true,$false)
+$script:descriptor.SetOwner([Security.Principal.SecurityIdentifier]::new($TrustedSids[1]))
+foreach ($sid in $TrustedSids) {
+    $script:descriptor.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.SecurityIdentifier]::new($sid), "FullControl",
+        "ContainerInherit, ObjectInherit", "None", "Allow"))
+}
+Assert-ProtectedPath "mock" $true
+$script:attrs = [IO.FileAttributes]::ReparsePoint
+Expect-Denied
+$script:attrs = [IO.FileAttributes]::Directory
+$script:descriptor.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+    [Security.Principal.SecurityIdentifier]::new("S-1-5-11"), "Modify", "Allow"))
+Expect-Denied
+$script:dir = $false
+$script:attrs = [IO.FileAttributes]::Normal
+$script:descriptor = [Security.AccessControl.FileSecurity]::new()
+$script:descriptor.SetSecurityDescriptorSddlForm("O:BAG:BAD:(A;ID;FA;;;SY)(A;ID;FA;;;BA)")
+Assert-ProtectedPath "mock" $false
+$script:descriptor.SetOwner([Security.Principal.SecurityIdentifier]::new("S-1-5-11"))
+Expect-Denied

@@ -8,6 +8,7 @@ on:
       - "custom.yaml"
       - "scripts/build.py"
       - "tests/**"
+      - "tools/windows-ai-tun-guard/**"
       - ".github/workflows/build.yml"
   pull_request:
     branches:
@@ -26,6 +27,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  guard-tests:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Offline Guard ACL and firewall tests
+        shell: powershell
+        run: ./tests/test_guard.ps1
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15

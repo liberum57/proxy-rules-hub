@@ -1,0 +1,184 @@
+"""Offline scenarios for the generated script, YAML, iOS, and Windows guard."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import build  # noqa: E402
+
+NODE = shutil.which("node")
+HOST = {"type": "http", "name": "SG-01", "server": "127.0.0.1", "port": 9}
+BLOCKED = dict(HOST, name="hk-01")
+RUN_JS = """
+const fs = require('fs'), vm = require('vm'), ctx = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(cases.map(c => ctx.main(c))));
+"""
+
+
+def generate(cases):
+    result = subprocess.run(
+        [NODE, "-e", RUN_JS, str(ROOT / "dist/clash-verge" / "Script.js")],
+        input=json.dumps(cases), capture_output=True, encoding="utf8", timeout=15,
+    )
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def groups(output):
+    return {g["name"]: g for g in output["proxy-groups"]}
+
+
+@unittest.skipUnless(NODE, "Node is required for script execution")
+class ScriptPrivacyTests(unittest.TestCase):
+    def test_empty_subscriptions_never_restore_original_rules(self):
+        bad = {"rules": ["MATCH,DIRECT"], "mode": "direct", "dns": {"nameserver": ["system"]}}
+        cases = [None, {}, bad, dict(bad, proxies=[]),
+                 dict(bad, proxies=[{"name": "bypass", "type": "direct"}]),
+                 dict(bad, proxies=[dict(HOST, name="流量剩余 10G")]),
+                 dict(bad, proxies=[dict(HOST, name="PROXY")]),
+                 dict(bad, **{"proxy-providers": {"bad": {"type": "inline", "payload": []}}})]
+        for out in generate(cases):
+            self.assertEqual(out["mode"], "rule")
+            self.assertEqual(out["rules"][-1], "MATCH,REJECT")
+            self.assertFalse(any("GEO" in r for r in out["rules"]))
+            self.assertFalse(out["geo-auto-update"])
+            self.assertEqual(out["dns"]["fake-ip-filter"], [])
+            self.assertNotIn("MATCH,DIRECT", out["rules"])
+            self.assertNotIn("GEOIP,CN,DIRECT", out["rules"])
+            self.assertEqual(out["dns"]["nameserver"], ["rcode://success"])
+            self.assertFalse(out["dns"]["nameserver-policy"])
+            self.assertEqual(groups(out)["PROXY"]["proxies"], ["REJECT"])
+            self.assertEqual(groups(out)["AI 专用"]["proxies"], ["REJECT"])
+            self.assertTrue(out["tun"]["enable"])
+
+    def test_node_isolation_and_provider_filters(self):
+        good = dict(HOST, name="US CN2")
+        provider = {"proxy-providers": {"sub": {"type": "http", "url": "https://example.invalid"}}}
+        single, mixed, denied, remote, both = generate([
+            {"proxies": [HOST]}, {"proxies": [HOST, good, BLOCKED, dict(HOST, type="direct", name="ad")]},
+            {"proxies": [BLOCKED]}, provider, dict(provider, proxies=[HOST, BLOCKED])])
+        for out, expected in [(single, ["SG-01"]), (mixed, ["SG-01", "US CN2"]),
+                              (denied, ["REJECT"]), (remote, []), (both, ["SG-01"])]:
+            g = groups(out)
+            self.assertEqual(g["AI 专用"].get("proxies", []), expected)
+            self.assertEqual(g["GLOBAL"]["proxies"][0], "PROXY")
+            for group in g.values():
+                self.assertEqual(group["empty-fallback"], "REJECT")
+                self.assertNotIn("DIRECT", group.get("proxies", []))
+                self.assertNotIn("ad", group.get("proxies", []))
+            if out in (remote, both):
+                self.assertEqual(g["AI 专用"]["use"], ["sub"])
+                self.assertIn("hong", g["AI 专用"]["exclude-filter"])
+                self.assertIn("Direct", g["AI 专用"]["exclude-type"])
+            self.assertIn("GEOSITE,category-ai-!cn,AI 专用", out["rules"])
+            self.assertIn("DOMAIN-SUFFIX,openai.com,AI 专用", out["rules"])
+            for url in out["dns"]["nameserver-policy"]["geosite:category-ai-!cn"]:
+                self.assertTrue(url.endswith("#AI 专用"))
+
+    def test_lowercase_and_inline_provider(self):
+        incoming = {"proxy-providers": {"local": {"type": "inline", "payload": [
+            HOST, BLOCKED, dict(HOST, name="DIRECT", type="direct"), dict(HOST, name="expire soon")]}}}
+        inline, rejected = generate([incoming, {"proxies": [dict(HOST, name="ru-01"), dict(HOST, name="mo-02")]}])
+        self.assertEqual(inline["proxy-providers"]["local"]["payload"], [HOST, BLOCKED])
+        self.assertEqual(groups(inline)["AI 专用"]["use"], ["local"])
+        self.assertEqual(groups(rejected)["AI 专用"]["proxies"], ["REJECT"])
+
+    def test_untrusted_dns_tun_and_listeners(self):
+        case = {"proxies": [HOST], "hosts": {"+.com": "127.0.0.1"}, "listeners": [{"proxy": "DIRECT"}],
+                "sub-rules": {"in": ["MATCH,DIRECT"]}, "tunnels": ["untrusted"], "allow-lan": True,
+                "dns": {"proxy-server-nameserver": ["system", "dhcp://system", "192.0.2.1:53",
+                         "https://223.5.5.5/dns-query#ecs=192.0.2.1/24"],
+                        "proxy-server-nameserver-policy": {"+.net": ["system"]}},
+                "tun": {"enable": False, "device": "Mihomo", "mtu": 1500, "dns-mode": "disabled",
+                        "route-address": ["192.0.2.0/24"], "route-exclude-address": ["0.0.0.0/0", "::/0"],
+                        "exclude-package": ["demo"], "include-interface": ["bad"]}}
+        out, = generate([case])
+        for key in ("listeners", "hosts", "tunnels", "sub-rules"):
+            self.assertNotIn(key, out)
+        self.assertFalse(out["allow-lan"])
+        tun, dns = out["tun"], out["dns"]
+        self.assertTrue(tun["enable"] and tun["strict-route"] and tun["auto-route"])
+        self.assertEqual(tun["device"], "Mihomo")
+        self.assertEqual(tun["mtu"], 1500)
+        self.assertEqual(tun["route-exclude-address"], [])
+        self.assertEqual(tun["dns-hijack"], ["any:53", "tcp://any:53"])
+        self.assertEqual(tun["inet6-address"], ["fdfe:dcba:9876::1/126"])
+        self.assertNotEqual(tun["dns-mode"], "disabled")
+        self.assertFalse({"route-address", "exclude-package", "include-interface"} & tun.keys())
+        self.assertEqual(dns["proxy-server-nameserver"], build.CN_DOH)
+        self.assertEqual(dns["default-nameserver"], build.BOOTSTRAP)
+        self.assertNotIn("proxy-server-nameserver-policy", dns)
+        self.assertNotIn("ecs=", json.dumps(dns))
+        self.assertFalse(dns["use-system-hosts"])
+        self.assertEqual(dns["nameserver"], build.REMOTE_DOH)
+
+    def test_udp_fallthrough_and_daily_routing(self):
+        out, = generate([{"proxies": [HOST]}])
+        yaml = (ROOT / "dist/mihomo" / "override.yaml").read_text("utf8")
+        yaml_rules = [line.strip()[2:] for line in yaml.split("\nrules:\n")[1].splitlines() if line.startswith("  - ")]
+        self.assertEqual(yaml_rules, out["rules"])
+        self.assertIn("  - name: AI 专用", yaml)
+        self.assertIn("    empty-fallback: REJECT", yaml)
+        self.assertIn("    exclude-filter:", yaml)
+        self.assertIn("    include-all: true", yaml)
+        rules = out["rules"]
+        self.assertEqual(rules[0], "DST-PORT,853,REJECT")
+        self.assertEqual(rules[-2:], ["MATCH,PROXY", "MATCH,REJECT"])
+        for i, rule in enumerate(rules):
+            match, target = rule.rsplit(",", 1)
+            if target in ("AI 专用", "PROXY"):
+                self.assertEqual(rules[i + 1], match + ",REJECT")
+        self.assertLess(rules.index("GEOSITE,category-ai-!cn,REJECT"), rules.index("GEOSITE,cn,DIRECT"))
+        self.assertLess(rules.index("GEOIP,CN,DIRECT"), rules.index("IP-CIDR6,::/0,REJECT,no-resolve"))
+
+
+class MobileAndGuardTests(unittest.TestCase):
+    def test_shadowrocket_config(self):
+        cfg = {"direct_domains": ["local.example"], "proxy_domains": ["proxy.example"],
+               "reject_domains": ["deny.example"]}
+        text = build.build_shadowrocket_conf(cfg)
+        general, rules = text.split("[Rule]\n")
+        self.assertIn("bypass-system = false", general)
+        self.assertNotIn("bypass-tun", general)
+        self.assertIn("udp-policy-not-supported-behaviour = REJECT", general)
+        self.assertIn("dns-fallback-system = false", general)
+        self.assertIn("dns-direct-system = false", general)
+        self.assertIn("proxy-dns-server = https://223.5.5.5/dns-query", general)
+        for key in ["dns-server", "fallback-dns-server"]:
+            line, = [s for s in general.splitlines() if s.startswith(key + " = ")]
+            self.assertTrue(line.endswith("#proxy"))
+        self.assertIn("DOMAIN-SUFFIX,deny.example,REJECT", rules)
+        self.assertEqual(rules.split("[Host]")[0].strip().splitlines()[-1], "FINAL,PROXY")
+        for line in rules.splitlines():
+            if line.startswith(("IP-CIDR", "GEOIP,")):
+                self.assertTrue(line.endswith(",no-resolve"))
+        self.assertIn("DOMAIN-SUFFIX,local.example,DIRECT", rules)
+        self.assertIn("DOMAIN-SUFFIX,openai.com,PROXY", rules)
+
+    def test_guard_install_contract(self):
+        folder = ROOT / "tools/windows-ai-tun-guard"
+        ps = (folder / "AiTunGuard.ps1").read_text("utf8")
+        self.assertEqual(json.loads((folder / "config.json").read_text("utf8"))["enabled_apps"],
+                         ["ChatGPT", "Claude", "Gemini", "Antigravity"])
+        self.assertIn("$acl.SetAccessRuleProtection($true, $false)", ps)
+        self.assertIn("FileAttributes]::ReparsePoint", ps)
+        self.assertIn("Assert-ProtectedPath $InstalledConfig $false", ps)
+        self.assertIn("GetFolderPath(\"ProgramFiles\")", ps)
+        self.assertIn("$ScriptFullPath -ne $InstalledScript", ps)
+        self.assertNotIn("-File " + chr(96) + '"$scriptFull', ps)
+        self.assertNotIn("chrome.exe", ps.lower())
+        self.assertNotIn("msedge.exe", ps.lower())
+
+    @unittest.skipUnless(os.name == "nt", "Requires Windows PowerShell")
+    def test_guard_mock_sync(self):
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", str(ROOT / "tests/test_guard.ps1")], check=True, timeout=45)

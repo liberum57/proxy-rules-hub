@@ -1,6 +1,6 @@
 # 项目说明（给 AI 助手看的）
 
-本项目是 `proxy-rules-hub`（私有仓库）：以唯一一份 `custom.yaml` 为源，通过零依赖脚本 `scripts/build.py` 生成 7 大代理生态共 9 份红队级 0 泄露规则产物（`dist/`），覆盖 Clash Verge Rev / Mihomo、v2rayN / v2rayNG、sing-box 1.12+/1.14+、Shadowrocket、Surge 与 Loon。
+本项目是 `proxy-rules-hub`（私有仓库）：以唯一一份 `custom.yaml` 为源，通过零依赖脚本 `scripts/build.py` 生成 7 大代理生态共 9 份规则产物（`dist/`），覆盖 Clash Verge Rev / Mihomo、v2rayN / v2rayNG、sing-box 1.12+/1.14+、Shadowrocket、Surge 与 Loon。
 
 ## 常用命令
 
