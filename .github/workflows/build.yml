@@ -4,12 +4,6 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "custom.yaml"
-      - "scripts/build.py"
-      - "tests/**"
-      - "tools/windows-ai-tun-guard/**"
-      - ".github/workflows/build.yml"
   pull_request:
     branches:
       - main
@@ -19,11 +13,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 concurrency:
-  group: build-proxy-rules
+  group: proxy-rules-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -33,6 +26,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Offline Guard ACL and firewall tests
         shell: powershell
         run: ./tests/test_guard.ps1
@@ -40,9 +35,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      dist_changed: ${{ steps.dist.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -52,14 +51,41 @@ jobs:
       - name: Build all client configs (zero warnings)
         run: python3 -W error scripts/build.py
 
-      - name: Verify PR dist/ is committed and in sync
-        if: github.event_name == 'pull_request'
+      - name: Check generated files including untracked files
+        id: dist
         run: |
-          if ! git diff --quiet dist/; then
-            echo "::error::dist/ is out of sync with scripts/build.py or custom.yaml. Run 'python scripts/build.py' and commit dist/."
-            git status --short dist/
-            exit 1
+          if [ -z "$(git status --porcelain --untracked-files=all -- dist/)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git status --short --untracked-files=all -- dist/
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              echo "::error::Run python scripts/build.py and include the generated files in this PR."
+              exit 1
+            fi
           fi
+
+      - name: Prepare Mihomo and Geo data
+        env:
+          MIHOMO_VERSION: v1.19.34
+          MIHOMO_SHA256: 0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c
+        run: |
+          mkdir -p "$RUNNER_TEMP/mihomo-data"
+          core="$RUNNER_TEMP/mihomo"
+          url="https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VERSION/mihomo-linux-amd64-v1-$MIHOMO_VERSION.gz"
+          curl -fsSL --retry 3 --max-time 90 "$url" -o "$core.gz"
+          printf '%s  %s\n' "$MIHOMO_SHA256" "$core.gz" | sha256sum --check
+          gzip -dc "$core.gz" > "$core"
+          chmod +x "$core"
+          for kind in geoip geosite; do
+            url=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from build import GEOX_URLS; print(GEOX_URLS[sys.argv[1]])' "$kind")
+            curl -fsSL --retry 3 --max-time 90 "$url" -o "$RUNNER_TEMP/mihomo-data/$kind.dat"
+          done
+          {
+            echo "MIHOMO_BIN=$core"
+            echo "MIHOMO_DATA=$RUNNER_TEMP/mihomo-data"
+            echo "REQUIRE_MIHOMO_TESTS=1"
+          } >> "$GITHUB_ENV"
 
       - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Suite
         run: |
@@ -71,9 +97,63 @@ jobs:
           ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
           python3 -m unittest discover -s tests -v
 
+  publish:
+    needs: [build, guard-tests]
+    if: github.event_name == 'push' && needs.build.outputs.dist_changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Publish generated files for the tested commit
+        shell: bash
+        run: |
+          remote_head() {
+            git ls-remote --exit-code origin refs/heads/main | cut -f1
+          }
+          current=$(remote_head)
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo "main advanced. The newer push runs its own build."
+            exit 0
+          fi
+          python3 -W error scripts/build.py
+          git add -- dist/
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
+          if ! git push origin HEAD:refs/heads/main; then
+            current=$(remote_head)
+            if [ "$current" = "$GITHUB_SHA" ]; then
+              exit 1
+            fi
+            echo "main advanced during push. The newer push runs its own build."
+          fi
+
+  upstream-health:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - name: Generate files to audit
+        run: python3 -W error scripts/build.py
+
       - name: Weekly upstream URL health, strict whitelist & repo liveness check
         id: health
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -232,43 +312,8 @@ jobs:
           )
           EOF
 
-      - name: Commit updated dist/ if changed
-        id: commit
-        if: github.event_name == 'push'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dist/
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
-            for attempt in 1 2 3; do
-              if git pull --rebase --autostash && git push; then
-                break
-              fi
-              git rebase --abort 2>/dev/null || true
-              if [ "$attempt" -eq 3 ]; then
-                echo "git push failed after 3 attempts" >&2
-                exit 1
-              fi
-              echo "git push attempt ${attempt} failed; refreshing from origin/main and rebuilding..."
-              git fetch origin main
-              git reset --hard origin/main
-              python3 -W error scripts/build.py
-              python3 -m unittest discover -s tests -v
-              git add dist/
-              if git diff --cached --quiet; then
-                echo "dist/ already up to date after sync with origin/main."
-                break
-              fi
-              git commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
-              sleep $((attempt * 5))
-            done
-          else
-            echo "No changes in dist/."
-          fi
-
       - name: Manage upstream health alert issue
-        if: always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        if: always() && !cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
           JOB_STATUS: ${{ job.status }}
@@ -314,7 +359,7 @@ jobs:
               echo "Created new alert issue."
             fi
           elif [ -n "${EXISTING_NUM}" ]; then
-            gh issue close "${EXISTING_NUM}" --comment "All upstream rule lists, GitHub repo liveness, and P0 anti-leak checks passed on $(date -u +'%Y-%m-%d %H:%M UTC') (${RUN_URL}). Automatically closing alert."
+            gh issue close "${EXISTING_NUM}" --comment "All upstream rule list and GitHub repository checks passed on $(date -u +'%Y-%m-%d %H:%M UTC') (${RUN_URL}). Automatically closing alert."
             echo "Closed recovered alert issue #${EXISTING_NUM}."
           else
             echo "All upstream URLs and GitHub upstreams healthy; no alert issue open."

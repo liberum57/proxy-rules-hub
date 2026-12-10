@@ -201,7 +201,7 @@ class GeneratedDistRegressionTests(unittest.TestCase):
 
         for rel, txt in (("clash-verge/Script.js", js), ("mihomo/override.yaml", yaml_txt)):
             self.assertNotIn("geosite:private,+.", txt, f"Mixed geosite and +. wildcard in {rel}")
-            geoip_idx = txt.find("GEOIP,CN,DIRECT")
+            geoip_idx = txt.find("GEOIP,CN,DIRECT,no-resolve")
             ipv6_reject_idx = txt.find("IP-CIDR6,::/0,REJECT,no-resolve")
             self.assertNotEqual(geoip_idx, -1, f"Missing GEOIP,CN,DIRECT in {rel}")
             self.assertNotEqual(ipv6_reject_idx, -1, f"Missing IP-CIDR6,::/0,REJECT,no-resolve in {rel}")

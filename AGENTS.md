@@ -16,11 +16,11 @@
 2. **单一编辑源原则**：
    - 日常增删直连/代理/屏蔽域名，**只改 `custom.yaml`**，不要手动直接改 `dist/` 下的生成文件。
    - 改动 `custom.yaml` 或 `scripts/build.py` 后，必须重新运行 `python -W error scripts/build.py` 同步生成 `dist/`，并通过全部回归测试（PR CI 会强制检查 `dist/` 与源码一致）。
-3. **0 DNS / 0 IPv6 泄露红线（不可退化）**：
+3. **DNS 与 IPv6 分流约束**：
    - 全端坚持纯 IP 加密 DoH（`223.5.5.5` / `1.12.12.12` / `1.1.1.1` / `8.8.8.8`），禁止引入需要域名引导解析的 DoH 域名导致死锁或泄露。
    - 保持 `custom.yaml` 优先级最高（`reject > proxy > direct` 且位于 `@cn` 之前）。
    - 保持 IPv6 防泄露顺序：放行局域网（`::1/128`、`fe80::/10`、`fc00::/7`、`ff00::/8`）与国内 `GEOIP,CN` 后，精准阻断剩余海外 `::/0` IPv6。
-   - Shadowrocket 的 IP / GEOIP 规则必须显式保留 `,no-resolve`。
+   - Shadowrocket 的 IP / GEOIP 规则必须保留 `,no-resolve`。Mihomo 的 `GEOIP,CN,DIRECT` 同样使用 `no-resolve`，避免未知域名主动解析后按国内 IP 直连。
 4. **上游与兼容性约束**：
    - 上游规则源统一走活跃维护仓库并通过 `scripts/build.py` 顶部的 `JSDELIVR_HOST` 单源常量管理，禁止重新引入已归档停更的上游（如 `blackmatrix7/ios_rule_script`）。
    - v2rayN `dns-singbox.json` 必须遵守 `Rule4Sbox` 强类型（数值 `query_type: [65, 64]` 与数组 `rule_set`）；`routing.json` 禁止引入 `0-65535` 端口规则破坏 `geoip:cn`。

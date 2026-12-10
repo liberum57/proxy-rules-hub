@@ -18,6 +18,9 @@ if not CORE and os.name == "nt":
     installed = Path("D:/Apps/Clash Verge/verge-mihomo.exe")
     if installed.is_file():
         CORE = str(installed)
+HAS_GEODATA = all((DATA / name).is_file() for name in ("geosite.dat", "geoip.dat"))
+if os.environ.get("REQUIRE_MIHOMO_TESTS") == "1" and not (CORE and NODE and HAS_GEODATA):
+    raise RuntimeError("Native Mihomo tests require the core, Node and both Geo data files")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -30,7 +33,7 @@ def bind(udp=False):
 
 @unittest.skipUnless(CORE and NODE, "Set MIHOMO_BIN to run native tests")
 class RealCoreTests(unittest.TestCase):
-    @unittest.skipUnless(all((DATA / f).is_file() for f in ("geosite.dat", "geoip.dat")),
+    @unittest.skipUnless(HAS_GEODATA,
                          "Set MIHOMO_DATA to local geodata for offline validation")
     def test_generated_config_syntax(self):
         with tempfile.TemporaryDirectory() as td:

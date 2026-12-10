@@ -8,6 +8,22 @@ if ($errors.Count) { throw ($errors | Out-String) }
 foreach ($fn in $tree.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]}, $false)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
+# Resolve the standalone Codex runtime without touching WindowsApps.
+$UserProfilePath = ""
+function Get-AppxPackagesSafe([string]$NamePattern) {
+    if ('OpenAI.CodexPrimaryRuntime.v26-1209-1414-0' -like $NamePattern) {
+        [pscustomobject]@{ InstallLocation = 'C:\mock-codex-runtime' }
+    }
+}
+function Collect-ExesFromDir([string]$DirPath) {
+    Join-Path $DirPath 'dependencies\node\bin\node.exe'
+}
+$resolved = @(Resolve-TargetExecutables ([pscustomobject]@{enabled_apps = @("ChatGPT"); user_profile = $env:USERPROFILE}))
+if ($resolved.Count -ne 1 -or $resolved[0].App -ne 'ChatGPT' -or
+    $resolved[0].Path -ne 'C:\mock-codex-runtime\dependencies\node\bin\node.exe') {
+    throw "Standalone Codex runtime missing"
+}
+
 $Silent = $true
 $FirewallGroup = "TEST"
 $cfg = [pscustomobject]@{enabled_apps = @("ChatGPT"); allow_v2rayn_tun = $false}

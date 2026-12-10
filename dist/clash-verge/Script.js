@@ -1,5 +1,6 @@
 // Clash Verge Rev / Mihomo Party / FlClash · 日常分流
-// 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN；全局模式会跳过规则。
+// rules-version: e3c6bba48d72
+// 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -174,15 +175,9 @@ function main(config, profileName) {
 
   config["proxy-groups"] = proxyGroups;
 
-  // 3. 基础内核性能与 Geo 数据库「每日自动更新进化」
-  //    接管 IPv6 并关闭 AAAA 应答，日常模式仍允许国内 IPv6 直连。，防双栈旁路泄露
+  // 3. 接管 IPv6，停用 AAAA 应答，并按日检查 Geo 数据更新。
   config["mode"] = "rule";
   config["ipv6"] = true;
-  config["unified-delay"] = true;
-  config["tcp-concurrent"] = true;
-  config["find-process-mode"] = "strict";
-  config["keep-alive-idle"] = 60;
-  config["keep-alive-interval"] = 15;
   config["geodata-mode"] = true;
   config["geo-auto-update"] = true;
   config["geo-update-interval"] = 24;
@@ -225,7 +220,6 @@ function main(config, profileName) {
   tunConfig["auto-route"] = true;
   tunConfig["auto-detect-interface"] = true;
   tunConfig["strict-route"] = true;
-  tunConfig["endpoint-independent-nat"] = true;
   tunConfig["dns-hijack"] = ["any:53", "tcp://any:53"];
   config["tun"] = tunConfig;
 
@@ -399,13 +393,13 @@ function main(config, profileName) {
     "GEOSITE,category-games@cn,DIRECT",
     "GEOSITE,microsoft@cn,DIRECT",
     "GEOSITE,apple@cn,DIRECT",
-    "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT",
+    "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT",
     "GEOSITE,gfw,PROXY",
     "GEOSITE,gfw,REJECT",
     "GEOSITE,geolocation-!cn,PROXY",
     "GEOSITE,geolocation-!cn,REJECT",
     "GEOSITE,cn,DIRECT",
-    "GEOIP,CN,DIRECT",
+    "GEOIP,CN,DIRECT,no-resolve",
     "IP-CIDR6,::/0,REJECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",
     "MATCH,PROXY",

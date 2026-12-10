@@ -6,11 +6,6 @@
 
 mode: rule
 ipv6: true
-unified-delay: true
-tcp-concurrent: true
-find-process-mode: strict
-keep-alive-idle: 60
-keep-alive-interval: 15
 geodata-mode: true
 geo-auto-update: true
 geo-update-interval: 24
@@ -178,13 +173,13 @@ rules:
   - GEOSITE,category-games@cn,DIRECT
   - GEOSITE,microsoft@cn,DIRECT
   - GEOSITE,apple@cn,DIRECT
-  - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT
   - GEOSITE,gfw,PROXY
   - GEOSITE,gfw,REJECT
   - GEOSITE,geolocation-!cn,PROXY
   - GEOSITE,geolocation-!cn,REJECT
   - GEOSITE,cn,DIRECT
-  - GEOIP,CN,DIRECT
+  - GEOIP,CN,DIRECT,no-resolve
   - IP-CIDR6,::/0,REJECT,no-resolve
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
   - MATCH,PROXY

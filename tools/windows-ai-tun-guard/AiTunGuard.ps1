@@ -147,11 +147,10 @@ function Resolve-TargetExecutables($Cfg) {
         $found = @()
         switch -Regex ($appName) {
             "^ChatGPT$" {
-                foreach ($pkg in (Get-AppxPackagesSafe "OpenAI.Codex")) {
-                    $found += Collect-ExesFromDir $pkg.InstallLocation
-                }
-                foreach ($pkg in (Get-AppxPackagesSafe "OpenAI.ChatGPT*")) {
-                    $found += Collect-ExesFromDir $pkg.InstallLocation
+                foreach ($packagePattern in @("OpenAI.Codex", "OpenAI.CodexPrimaryRuntime.*", "OpenAI.ChatGPT*")) {
+                    foreach ($pkg in (Get-AppxPackagesSafe $packagePattern)) {
+                        $found += Collect-ExesFromDir $pkg.InstallLocation
+                    }
                 }
             }
             "^Claude$" {
@@ -488,6 +487,8 @@ function Test-GuardInstallation {
         throw "At least one firewall profile is disabled."
     }
     Write-Info "[OK] Protected ACLs, script hash, SYSTEM task and firewall profiles verified."
+    $taskInfo = $task | Get-ScheduledTaskInfo -ErrorAction Stop
+    Write-Info "Task last run: $($taskInfo.LastRunTime), result: $($taskInfo.LastTaskResult), next run: $($taskInfo.NextRunTime)"
     $installed = Get-Content -LiteralPath $InstalledConfig -Raw -Encoding UTF8 | ConvertFrom-Json
     Sync-FirewallRules -Cfg $installed -RegisterTask $false -VerifyOnly $true
 }

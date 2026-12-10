@@ -19,6 +19,7 @@ Maintenance Map (where to look years from now):
   - Run offline anti-leak regression tests -> `python -m unittest discover -s tests -v`
 """
 
+from hashlib import sha256
 import json
 import os
 import re
@@ -30,6 +31,13 @@ DIST_DIR = os.path.join(ROOT, "dist")
 # Official jsDelivr primary CDN host (single source of truth for all 7 ecosystems;
 # avoids unofficial testingcf alias WAF/403 flakes & future deprecation).
 JSDELIVR_HOST = "cdn.jsdelivr.net"
+
+
+def versioned(text, comment):
+    """Label each generated client config with a hash of its content."""
+    first, body = text.split("\n", 1)
+    version = sha256(text.encode("utf-8")).hexdigest()[:12]
+    return f"{first}\n{comment} rules-version: {version}\n{body}"
 
 
 def jsd(path):
@@ -188,7 +196,7 @@ def get_fake_ip_filter(cfg):
 
 def get_mihomo_quic_overseas_rule():
     # Block QUIC only for major overseas geosite pools (user custom proxy_domains sit above & are exempt from UDP 443 DTLS/TURN collateral damage)
-    return "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,category-ai-!cn),(GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT"
+    return "AND,((NETWORK,UDP),(DST-PORT,443),(OR,((GEOSITE,gfw),(GEOSITE,geolocation-!cn)))),REJECT"
 
 
 # Explicit pins protect common AI services even if a GeoSite update drops an entry.
@@ -231,7 +239,7 @@ def mihomo_rules(cfg, ai_target="PROXY"):
                   "GEOSITE,apple@cn,DIRECT", get_mihomo_quic_overseas_rule()])
     guarded("GEOSITE,gfw")
     guarded("GEOSITE,geolocation-!cn")
-    rules.extend(["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT",
+    rules.extend(["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT,no-resolve",
                   "IP-CIDR6,::/0,REJECT,no-resolve"])
     rules.append("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
     guarded("MATCH")
@@ -272,8 +280,8 @@ def build_clash_verge_script(cfg):
     def js_block(value):
         return json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n  ")
 
-    return f"""// Clash Verge Rev / Mihomo Party / FlClash · 日常分流
-// 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN；全局模式会跳过规则。
+    script = f"""// Clash Verge Rev / Mihomo Party / FlClash · 日常分流
+// 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
 const INFO_NODE_PATTERN =
   {json.dumps(INFO_NODE_PATTERN, ensure_ascii=False)};
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -448,15 +456,9 @@ function main(config, profileName) {{
 
   config["proxy-groups"] = proxyGroups;
 
-  // 3. 基础内核性能与 Geo 数据库「每日自动更新进化」
-  //    接管 IPv6 并关闭 AAAA 应答，日常模式仍允许国内 IPv6 直连。，防双栈旁路泄露
+  // 3. 接管 IPv6，停用 AAAA 应答，并按日检查 Geo 数据更新。
   config["mode"] = "rule";
   config["ipv6"] = true;
-  config["unified-delay"] = true;
-  config["tcp-concurrent"] = true;
-  config["find-process-mode"] = "strict";
-  config["keep-alive-idle"] = 60;
-  config["keep-alive-interval"] = 15;
   config["geodata-mode"] = true;
   config["geo-auto-update"] = true;
   config["geo-update-interval"] = 24;
@@ -499,7 +501,6 @@ function main(config, profileName) {{
   tunConfig["auto-route"] = true;
   tunConfig["auto-detect-interface"] = true;
   tunConfig["strict-route"] = true;
-  tunConfig["endpoint-independent-nat"] = true;
   tunConfig["dns-hijack"] = ["any:53", "tcp://any:53"];
   config["tun"] = tunConfig;
 
@@ -542,6 +543,9 @@ function main(config, profileName) {{
 """
 
 
+    return versioned(script, "//")
+
+
 def build_mihomo_override_yaml(cfg):
     """Merge the isolated AI group alongside the caller's PROXY group."""
     ai_filter = f"(?i:{INFO_NODE_PATTERN}|{AI_BLOCKED_EN_PATTERN})|(?-i:{AI_BLOCKED_STRICT_PATTERN})"
@@ -555,11 +559,6 @@ def build_mihomo_override_yaml(cfg):
         "",
         "mode: rule",
         "ipv6: true",
-        "unified-delay: true",
-        "tcp-concurrent: true",
-        "find-process-mode: strict",
-        "keep-alive-idle: 60",
-        "keep-alive-interval: 15",
         "geodata-mode: true",
         "geo-auto-update: true",
         "geo-update-interval: 24",
@@ -1060,11 +1059,12 @@ def build_shadowrocket_conf(cfg):
     parts = [
         "# Shadowrocket · 日常分流",
         "# 由 scripts/build.py 生成。在客户端使用配置模式，并选择可信节点。",
-        "# 仅节点域名使用直连加密引导。两个网站解析器都要求代理，可能影响国内 CDN。",
+        "# 节点域名与已命中直连的域名使用国内 DoH。其余主备 DNS 经代理。",
         "[General]",
         "bypass-system = false",  # Legacy clients only. Modern iOS controls system exceptions.
         "hijack-dns = *:53",
         "proxy-dns-server = " + ", ".join(BOOTSTRAP),
+        "direct-dns-server = " + ", ".join(BOOTSTRAP),
         "dns-server = https://1.1.1.1/dns-query#proxy",
         "fallback-dns-server = https://8.8.8.8/dns-query#proxy",
         "ipv6 = true",
@@ -1085,7 +1085,7 @@ def build_shadowrocket_conf(cfg):
     rules[idx:idx] = [f"DOMAIN-SUFFIX,{d},PROXY" for d in AI_SUFFIXES]
     parts.extend(rules)
     parts.extend(["", "[Host]", "localhost = 127.0.0.1", ""])
-    return "\n".join(parts)
+    return versioned("\n".join(parts), "#")
 
 
 def build_surge_snippet(cfg):

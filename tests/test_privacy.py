@@ -53,7 +53,7 @@ class ScriptPrivacyTests(unittest.TestCase):
             self.assertFalse(out["geo-auto-update"])
             self.assertEqual(out["dns"]["fake-ip-filter"], [])
             self.assertNotIn("MATCH,DIRECT", out["rules"])
-            self.assertNotIn("GEOIP,CN,DIRECT", out["rules"])
+            self.assertFalse(any(r.startswith("GEOIP,CN,DIRECT") for r in out["rules"]))
             self.assertEqual(out["dns"]["nameserver"], ["rcode://success"])
             self.assertFalse(out["dns"]["nameserver-policy"])
             self.assertEqual(groups(out)["PROXY"]["proxies"], ["REJECT"])
@@ -138,7 +138,7 @@ class ScriptPrivacyTests(unittest.TestCase):
             if target in ("AI 专用", "PROXY"):
                 self.assertEqual(rules[i + 1], match + ",REJECT")
         self.assertLess(rules.index("GEOSITE,category-ai-!cn,REJECT"), rules.index("GEOSITE,cn,DIRECT"))
-        self.assertLess(rules.index("GEOIP,CN,DIRECT"), rules.index("IP-CIDR6,::/0,REJECT,no-resolve"))
+        self.assertLess(rules.index("GEOIP,CN,DIRECT,no-resolve"), rules.index("IP-CIDR6,::/0,REJECT,no-resolve"))
 
 
 class MobileAndGuardTests(unittest.TestCase):
@@ -153,6 +153,7 @@ class MobileAndGuardTests(unittest.TestCase):
         self.assertIn("dns-fallback-system = false", general)
         self.assertIn("dns-direct-system = false", general)
         self.assertIn("proxy-dns-server = https://223.5.5.5/dns-query", general)
+        self.assertIn("direct-dns-server = " + ", ".join(build.BOOTSTRAP), general)
         for key in ["dns-server", "fallback-dns-server"]:
             line, = [s for s in general.splitlines() if s.startswith(key + " = ")]
             self.assertTrue(line.endswith("#proxy"))
