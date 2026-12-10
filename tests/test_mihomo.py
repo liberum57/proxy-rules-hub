@@ -157,29 +157,33 @@ class RealCoreTests(unittest.TestCase):
             self.assertTrue(any(protocol in line and b"DstPort(853)" in line and b"using REJECT" in line
                                 for line in logs[0].splitlines()), logs[0])
 
-    def test_geoip_keeps_literal_direct_without_resolving_unknown_domain(self):
+    def test_geoip_matches_literal_without_resolving_unknown_domain(self):
         generated, = generate([{"proxies": [HOST]}])
         geo_rule = next(rule for rule in generated["rules"] if rule.startswith("GEOIP,CN,"))
-        with tempfile.TemporaryDirectory() as td, bind(True) as dns, bind() as dest:
+        # Label the GeoIP match distinctly and reject both paths so the test
+        # observes the route decision independently of the host's dialer.
+        self.assertEqual(geo_rule.split(",")[2], "DIRECT")
+        tagged = geo_rule.replace(",DIRECT", ",LITERAL-CN", 1)
+        group = {"name": "LITERAL-CN", "type": "select", "proxies": ["REJECT"]}
+        with tempfile.TemporaryDirectory() as td, bind(True) as dns:
             # Protobuf GeoIPList with one CN entry containing only 127.0.0.1/32.
             (Path(td) / "geoip.dat").write_bytes(bytes.fromhex("0a0e0a02434e12080a047f0000011020"))
-            dest.listen(1)
-            target_port = dest.getsockname()[1]
             dns_addr = f"udp://127.0.0.1:{dns.getsockname()[1]}"
-            with self.run_loopback_core(td, rules=[geo_rule, "MATCH,REJECT"],
+            with self.run_loopback_core(td, rules=[tagged, "MATCH,REJECT"],
                                         dns={"enable": True, "nameserver": [dns_addr]},
-                                        **{"geodata-mode": True}) as (port, logs):
+                                        **{"geodata-mode": True, "proxy-groups": [group]}) as (port, logs):
                 with self.open_socks(port) as conn:
-                    self.send_socks_connect(conn, bytes([1]) + socket.inet_aton("127.0.0.1"), target_port)
-                    peer, _ = dest.accept()
-                    peer.close()
+                    self.send_socks_connect(conn, bytes([1]) + socket.inet_aton("127.0.0.1"), 80)
+                    with conn.makefile("rb") as reply:
+                        self.assertEqual(reply.read(10)[:2], bytes([5, 0]))
+                        self.assertEqual(reply.read(1), b"")
                 with self.open_socks(port) as conn:
                     domain = b"unknown.example.invalid"
-                    self.send_socks_connect(conn, bytes([3, len(domain)]) + domain, target_port)
+                    self.send_socks_connect(conn, bytes([3, len(domain)]) + domain, 80)
                     # Any unexpected lookup is contained by this loopback socket.
                     dns.settimeout(0.4)
                     with self.assertRaises(socket.timeout):
                         dns.recv(512)
-            self.assertIn(b"GeoIP(cn) using DIRECT", logs[0])
+            self.assertIn(b"GeoIP(cn) using LITERAL-CN", logs[0])
             self.assertIn(b"unknown.example.invalid", logs[0])
             self.assertIn(b"match Match using REJECT", logs[0])
