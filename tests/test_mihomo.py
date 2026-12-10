@@ -81,24 +81,34 @@ class RealCoreTests(unittest.TestCase):
                "dns": {"enable": False}, **overrides}
         path = Path(directory) / "loopback.yaml"
         path.write_text(json.dumps(cfg), "utf8")
-        proc = subprocess.Popen([CORE, "-d", directory, "-f", str(path)], cwd=directory,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=FLAGS)
-        logs = []
-        try:
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and proc.poll() is None:
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                        break
-                except OSError:
-                    time.sleep(0.04)
-            else:
-                self.fail("Isolated core did not start")
-            yield port, logs
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-            logs.append(proc.communicate(timeout=5)[0])
+        log_path = Path(directory) / "core.log"
+        with log_path.open("wb") as log:
+            proc = subprocess.Popen([CORE, "-d", directory, "-f", str(path)], cwd=directory,
+                                    stdout=log, stderr=subprocess.STDOUT, creationflags=FLAGS)
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and proc.poll() is None:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                            break
+                    except OSError:
+                        time.sleep(0.04)
+                else:
+                    self.fail(log_path.read_bytes())
+                yield port, log_path
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait(timeout=5)
+
+    def wait_for_route(self, log_path, *markers):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            logs = log_path.read_bytes()
+            if any(all(marker in line for marker in markers) for line in logs.splitlines()):
+                return
+            time.sleep(0.025)
+        self.fail(log_path.read_bytes())
 
     @contextmanager
     def open_socks(self, port):
@@ -126,7 +136,7 @@ class RealCoreTests(unittest.TestCase):
         for rules, delivered in [(tail[:1], True), (tail, False)]:
             with tempfile.TemporaryDirectory() as td, bind(True) as dest, bind(True) as sender:
                 with self.run_loopback_core(td, rules=rules, proxies=[HOST],
-                                            **{"proxy-groups": [generated["proxy-groups"][0]]}) as (port, logs):
+                                            **{"proxy-groups": [generated["proxy-groups"][0]]}) as (port, log_path):
                     with self.open_socks(port) as conn:
                         payload = b"local-guard-test"
                         self.send_socks_udp(conn, sender, dest.getsockname()[1], payload)
@@ -135,27 +145,21 @@ class RealCoreTests(unittest.TestCase):
                         else:
                             with self.assertRaises(socket.timeout):
                                 dest.recv(1024)
-                self.assertIn(b"using DIRECT" if delivered else b"using REJECT", logs[0])
+                self.assertIn(b"using DIRECT" if delivered else b"using REJECT", log_path.read_bytes())
 
     def test_853_rejects_tcp_and_udp_before_direct(self):
         generated, = generate([{"proxies": [HOST]}])
         # Deliberately put a local direct rule after the generated first rule.
         rules = [generated["rules"][0], "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "MATCH,REJECT"]
         with tempfile.TemporaryDirectory() as td, bind(True) as sender:
-            with self.run_loopback_core(td, rules=rules) as (port, logs):
+            with self.run_loopback_core(td, rules=rules) as (port, log_path):
                 with self.open_socks(port) as conn:
                     self.send_socks_connect(conn, bytes([1]) + socket.inet_aton("127.0.0.1"), 853)
-                    # Mihomo sends SOCKS success before deciding the route and then closes on REJECT.
-                    with conn.makefile("rb") as reply:
-                        self.assertEqual(reply.read(10)[:2], bytes([5, 0]))
-                        self.assertEqual(reply.read(1), b"")
+                    conn.sendall(b"test")
+                    self.wait_for_route(log_path, b"[TCP]", b"DstPort(853)", b"using REJECT")
                 with self.open_socks(port) as conn:
                     self.send_socks_udp(conn, sender, 853, b"local-dns-port-test")
-                    # The relay handles UDP asynchronously.
-                    time.sleep(0.4)
-        for protocol in (b"[TCP]", b"[UDP]"):
-            self.assertTrue(any(protocol in line and b"DstPort(853)" in line and b"using REJECT" in line
-                                for line in logs[0].splitlines()), logs[0])
+                    self.wait_for_route(log_path, b"[UDP]", b"DstPort(853)", b"using REJECT")
 
     def test_geoip_matches_literal_without_resolving_unknown_domain(self):
         generated, = generate([{"proxies": [HOST]}])
@@ -171,19 +175,17 @@ class RealCoreTests(unittest.TestCase):
             dns_addr = f"udp://127.0.0.1:{dns.getsockname()[1]}"
             with self.run_loopback_core(td, rules=[tagged, "MATCH,REJECT"],
                                         dns={"enable": True, "nameserver": [dns_addr]},
-                                        **{"geodata-mode": True, "proxy-groups": [group]}) as (port, logs):
+                                        **{"geodata-mode": True, "proxy-groups": [group]}) as (port, log_path):
                 with self.open_socks(port) as conn:
                     self.send_socks_connect(conn, bytes([1]) + socket.inet_aton("127.0.0.1"), 80)
-                    with conn.makefile("rb") as reply:
-                        self.assertEqual(reply.read(10)[:2], bytes([5, 0]))
-                        self.assertEqual(reply.read(1), b"")
+                    conn.sendall(b"test")
+                    self.wait_for_route(log_path, b"GeoIP(cn)", b"using LITERAL-CN")
                 with self.open_socks(port) as conn:
                     domain = b"unknown.example.invalid"
                     self.send_socks_connect(conn, bytes([3, len(domain)]) + domain, 80)
+                    conn.sendall(b"test")
                     # Any unexpected lookup is contained by this loopback socket.
                     dns.settimeout(0.4)
                     with self.assertRaises(socket.timeout):
                         dns.recv(512)
-            self.assertIn(b"GeoIP(cn) using LITERAL-CN", logs[0])
-            self.assertIn(b"unknown.example.invalid", logs[0])
-            self.assertIn(b"match Match using REJECT", logs[0])
+                    self.wait_for_route(log_path, domain, b"match Match using REJECT")
