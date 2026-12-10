@@ -1,4 +1,6 @@
-# Read-only comparison of the generated and installed global scripts.
+# Check the installed Verge script and the production core without changing settings.
+param([switch]$FilesOnly)
+
 $ErrorActionPreference = "Stop"
 $generated = Join-Path $PSScriptRoot "..\dist\clash-verge\Script.js"
 $vergeData = Join-Path $env:APPDATA "io.github.clash-verge-rev.clash-verge-rev"
@@ -10,4 +12,65 @@ $installedText = (Get-Content -LiteralPath $installed -Raw -Encoding UTF8) -repl
 if ($generatedText -cne $installedText) {
     throw "The installed global script differs. Apply the repository script in Clash Verge."
 }
-"Global script matches. Verify the active rules in Runtime Config."
+"Global script matches."
+if ($FilesOnly) { return }
+
+function Read-CoreJson([string]$Route) {
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new(
+        ".", $pipeName, [IO.Pipes.PipeDirection]::InOut, [IO.Pipes.PipeOptions]::Asynchronous)
+    try {
+        $pipe.Connect(1800)
+        $request = "GET $Route HTTP/1.0`r`nHost: localhost`r`nAuthorization: Bearer $secret`r`nConnection: close`r`n`r`n"
+        $bytes = [Text.Encoding]::UTF8.GetBytes($request)
+        $pipe.Write($bytes, 0, $bytes.Length)
+        $reader = [IO.StreamReader]::new($pipe)
+        $response = $reader.ReadToEndAsync()
+        if (!$response.Wait(4500)) { throw "The production Mihomo API did not respond." }
+        $parts = $response.Result -split "\r\n\r\n", 2
+        if ($parts.Count -ne 2 -or $parts[0] -notmatch '^HTTP/\S+ 200\b') {
+            throw "The production Mihomo API rejected the check."
+        }
+        return ($parts[1] | ConvertFrom-Json)
+    } finally {
+        $pipe.Dispose()
+    }
+}
+
+function Format-Rule([string]$Rule) {
+    $normalized = $Rule -replace 'IP-CIDR6?', 'IPCIDR' -replace 'DOMAIN-SUFFIX', 'DomainSuffix'
+    $normalized = $normalized -replace 'DST-PORT', 'DstPort' -replace ',no-resolve$','' -replace ' && | \|\| ', ','
+    return $normalized.ToLowerInvariant()
+}
+
+$runtime = Get-Content -LiteralPath (Join-Path $vergeData "clash-verge.yaml") -Raw -Encoding UTF8
+$controller = [regex]::Match($runtime, '(?m)^external-controller-pipe:[ \t]*(.+)$').Groups[1].Value.Trim().Trim("'").Trim('"')
+$pipeName = ($controller -split '\\')[-1] -replace '^verge-mihomo-sidecar-release-', 'verge-mihomo-production-'
+if ($pipeName -notmatch '^verge-mihomo-production-[a-f0-9]+$') {
+    throw "No supported Verge production pipe was found. Check Runtime Config in Verge."
+}
+$secret = [regex]::Match($runtime, '(?m)^secret:[ \t]*(.*)$').Groups[1].Value.Trim().Trim("'").Trim('"')
+
+$scriptRules = [regex]::Match($generatedText, '(?s)\} else \{\s*config\.rules = (\[.*?\]);')
+if (!$scriptRules.Success) { throw "Could not read the generated daily rules." }
+$expectedRules = $scriptRules.Groups[1].Value | ConvertFrom-Json
+$runtimeRules = [regex]::Match($runtime, '(?m)^rules:\r?\n((?:- .+(?:\r?\n|$))+)')
+$onDisk = @([regex]::Matches($runtimeRules.Groups[1].Value, '(?m)^- (.+)$') | ForEach-Object { $_.Groups[1].Value.TrimEnd() })
+if (($onDisk -join [char]10) -cne ($expectedRules -join [char]10)) {
+    throw "Verge runtime YAML differs from the generated daily rules. Reapply the active profile."
+}
+
+$core = Read-CoreJson "/configs"
+if ($core.mode -ne "rule" -or !$core.tun.enable -or !$core.tun.'strict-route' -or !$core.ipv6 -or
+    "any:53" -notin $core.tun.'dns-hijack' -or "tcp://any:53" -notin $core.tun.'dns-hijack') {
+    throw "Expected Rule mode, TUN, Strict Route, IPv6 and TCP/UDP DNS hijacking."
+}
+$activeRules = @((Read-CoreJson "/rules").rules)
+if ($activeRules.Count -ne $expectedRules.Count) { throw "The production core rule count differs." }
+for ($i = 0; $i -lt $activeRules.Count; $i++) {
+    $entry = $activeRules[$i]
+    $parts = @($entry.type, $entry.payload, $entry.proxy) | Where-Object { $_ -ne "" }
+    if ((Format-Rule ($parts -join ",")) -cne (Format-Rule $expectedRules[$i])) {
+        throw "The production core differs at rule $($i + 1). Reapply the active profile."
+    }
+}
+"Running core matches $($activeRules.Count) rules. Rule mode, TUN, Strict Route, IPv6 and DNS hijacking are active."

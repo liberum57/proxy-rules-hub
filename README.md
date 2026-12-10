@@ -84,7 +84,7 @@ proxy-rules-hub/
 - **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 Surge 5 `[General]` 开启 `block-quic = all-proxy`、`ipv6 = true`、`dns-server = 223.5.5.5, 119.29.29.29` 与 **`encrypted-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query`**）。
 - **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`），并按文件顶部注释在 Loon `[General]` 中同步配置纯 IP DoH、`ipv6 = true` 与 `disable-stun = true`；如需屏蔽 QUIC，请在 `[Proxy]` / `[Remote Proxy]` 节点或订阅参数中添加 `block-quic=true`。
 
-> 内容更新时比对 `rules-version`，重新应用 Verge 全局脚本、FlClash 已绑定脚本和 Shadowrocket 已选用配置。Windows 可从仓库根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-VergeScriptSync.ps1`。它比较文件内容，实际生效仍以运行配置为准。节点订阅和 Geo 数据的自动更新各自独立。
+> 内容更新时比对 `rules-version`，重新应用 Verge 全局脚本、FlClash 已绑定脚本和 Shadowrocket 已选用配置。Windows 可从仓库根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-VergeScriptSync.ps1`。它比较仓库与本机全局脚本、运行 YAML 和生产内核的规则，并检查 TUN、严格路由和 DNS 劫持。Verge 未启动时可加 `-FilesOnly` 只比较全局脚本。节点订阅和 Geo 数据的自动更新各自独立。
 
 ---
 
