@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import socket
 import struct
+import sys
 import subprocess
 import tempfile
 import time
@@ -134,16 +135,23 @@ class RealCoreTests(unittest.TestCase):
     def test_unsupported_udp_fails_closed(self):
         generated, = generate([{"proxies": [HOST]}])
         tail = generated["rules"][-2:]
+        # The positive control dials a loopback UDP listener. On Linux pin
+        # the outbound socket to lo, independently of the runner's uplink.
+        outbound = {"interface-name": "lo"} if sys.platform.startswith("linux") else {}
         # Isolate the tail since daily routing explicitly allows local addresses.
         for rules, delivered in [(tail[:1], True), (tail, False)]:
             with tempfile.TemporaryDirectory() as td, bind(True) as dest, bind(True) as sender:
                 with self.run_loopback_core(td, rules=rules, proxies=[HOST],
-                                            **{"proxy-groups": [generated["proxy-groups"][0]]}) as (port, log_path):
+                                            **outbound, **{"proxy-groups": [generated["proxy-groups"][0]]}) as (port, log_path):
                     with self.open_socks(port) as conn:
                         payload = b"local-guard-test"
                         self.send_socks_udp(conn, sender, dest.getsockname()[1], payload)
+                        self.wait_for_route(log_path, b"[UDP]", b"using DIRECT" if delivered else b"using REJECT")
                         if delivered:
-                            self.assertEqual(dest.recv(1024), payload)
+                            try:
+                                self.assertEqual(dest.recv(1024), payload)
+                            except socket.timeout:
+                                self.fail(log_path.read_bytes())
                         else:
                             with self.assertRaises(socket.timeout):
                                 dest.recv(1024)
