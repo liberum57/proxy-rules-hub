@@ -56,11 +56,12 @@ class CustomYamlParserTests(unittest.TestCase):
             "reject_domains": ["ads.example.net", "tracker.example.net"],
         }
         js = builder.build_clash_verge_script(cfg)
-        self.assertRegex(js, r'"\+\.ads\.example\.net,\+\.tracker\.example\.net":\s*\[\s*"rcode://success"\s*\]')
+        for domain in cfg["reject_domains"]:
+            self.assertEqual(builder.dns_policies(cfg)["+." + domain], ["rcode://success"])
         self.assertIn('"DOMAIN-SUFFIX,ads.example.net,REJECT",', js)
 
         ym = builder.build_mihomo_override_yaml(cfg)
-        self.assertIn('"+.ads.example.net,+.tracker.example.net":\n      - "rcode://success"', ym)
+        self.assertIn('"+.ads.example.net":\n      - "rcode://success"', ym)
         self.assertIn("- DOMAIN-SUFFIX,ads.example.net,REJECT", ym)
 
         sb_dns = json.loads(builder.build_v2rayn_dns_singbox(cfg))

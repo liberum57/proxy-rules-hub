@@ -42,7 +42,8 @@ function Format-Rule([string]$Rule) {
     return $normalized.ToLowerInvariant()
 }
 
-$runtime = Get-Content -LiteralPath (Join-Path $vergeData "clash-verge.yaml") -Raw -Encoding UTF8
+$runtimePath = Join-Path $vergeData "clash-verge.yaml"
+$runtime = Get-Content -LiteralPath $runtimePath -Raw -Encoding UTF8
 $controller = [regex]::Match($runtime, '(?m)^external-controller-pipe:[ \t]*(.+)$').Groups[1].Value.Trim().Trim("'").Trim('"')
 $pipeName = ($controller -split '\\')[-1] -replace '^verge-mihomo-sidecar-release-', 'verge-mihomo-production-'
 if ($pipeName -notmatch '^verge-mihomo-production-[a-f0-9]+$') {
@@ -50,19 +51,24 @@ if ($pipeName -notmatch '^verge-mihomo-production-[a-f0-9]+$') {
 }
 $secret = [regex]::Match($runtime, '(?m)^secret:[ \t]*(.*)$').Groups[1].Value.Trim().Trim("'").Trim('"')
 
-$scriptRules = [regex]::Match($generatedText, '(?s)\} else \{\s*config\.rules = (\[.*?\]);')
-if (!$scriptRules.Success) { throw "Could not read the generated daily rules." }
-$expectedRules = $scriptRules.Groups[1].Value | ConvertFrom-Json
-$runtimeRules = [regex]::Match($runtime, '(?m)^rules:\r?\n((?:- .+(?:\r?\n|$))+)')
-$onDisk = @([regex]::Matches($runtimeRules.Groups[1].Value, '(?m)^- (.+)$') | ForEach-Object { $_.Groups[1].Value.TrimEnd() })
-if (($onDisk -join [char]10) -cne ($expectedRules -join [char]10)) {
-    throw "Verge runtime YAML differs from the generated daily rules. Reapply the active profile."
+$encoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+    $json = & node (Join-Path $PSScriptRoot "verge-runtime.cjs") $generated $runtimePath
+    if ($LASTEXITCODE -ne 0) { throw "Runtime rule/DNS check failed. Check the active profile and DNS overrides." }
+    $expected = $json | ConvertFrom-Json
+} finally {
+    [Console]::OutputEncoding = $encoding
 }
+$expectedRules = $expected.rules
 
 $core = Read-CoreJson "/configs"
-if ($core.mode -ne "rule" -or !$core.tun.enable -or !$core.tun.'strict-route' -or !$core.ipv6 -or
+if ($core.mode -ne "rule" -or !$core.tun.enable -or !$core.tun.'strict-route' -or !$core.tun.'auto-route' -or !$core.ipv6 -or
     "any:53" -notin $core.tun.'dns-hijack' -or "tcp://any:53" -notin $core.tun.'dns-hijack') {
-    throw "Expected Rule mode, TUN, Strict Route, IPv6 and TCP/UDP DNS hijacking."
+    throw "Expected Rule mode, TUN, automatic and strict routing, IPv6 and TCP/UDP DNS hijacking."
+}
+foreach ($key in @("route-address","route-exclude-address","route-address-set","route-exclude-address-set","include-interface","exclude-interface")) {
+    if ($core.tun.$key) { throw "Unexpected TUN routing override: $key." }
 }
 $activeRules = @((Read-CoreJson "/rules").rules)
 if ($activeRules.Count -ne $expectedRules.Count) { throw "The production core rule count differs." }
@@ -73,4 +79,5 @@ for ($i = 0; $i -lt $activeRules.Count; $i++) {
         throw "The production core differs at rule $($i + 1). Reapply the active profile."
     }
 }
-"Running core matches $($activeRules.Count) rules. Rule mode, TUN, Strict Route, IPv6 and DNS hijacking are active."
+"Running core matches $($activeRules.Count) rules. Rule mode, TUN, Strict Route, IPv6 and DNS hijacking are active. Runtime YAML DNS matches."
+if ($expected.mode -eq "empty") { Write-Warning "Empty subscription protection is active. Restore valid nodes to use the internet." }

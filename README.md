@@ -10,13 +10,26 @@
 - **Surge（iOS / macOS）**（`dist/surge/rules-snippet.conf`）
 - **Loon（iOS）**（`dist/loon/rules-snippet.conf`）
 
+## 三台主力设备如何持续更新
+
+| 设备 | 首次导入与日常刷新 |
+| --- | --- |
+| Windows · Clash Verge Rev | 将 `dist/clash-verge/Script.js` 保存为 Global Extend Script（全局扩展脚本）。使用 Rule（规则）和 TUN（虚拟网卡）。脚本设置 Mihomo 每 24 小时检查公开 Geo 数据。重新应用个人脚本后，在仓库根目录运行 `powershell.exe -NoProfile -File .\tools\Test-VergeScriptSync.ps1`，完整检查需要 Node.js。 |
+| Android · FlClash | 在 Scripts（脚本）导入同一份 JS，绑定正在使用的订阅。v0.9.5 的 Resources（资源）会覆盖脚本中的 Geo 设置，在这里开启 Auto Update（自动更新），间隔选 24 小时，GeoIP / GeoSite 选 MetaCubeX。保留规则模式和 VPN，关闭 Append System DNS（追加系统 DNS）。在 TUN 的 DNS Hijacking（DNS 劫持）覆写中同时设置 `any:53`、`tcp://any:53`。Android 需要断线期间也阻断直连时，使用系统 Always-on VPN（始终开启 VPN）和 Block connections without VPN（阻止未使用 VPN 的连接），再测试国内 App 与联网认证。 |
+| iPhone · Shadowrocket | 导入 `dist/shadowrocket/rules.conf` 后选 Use Config（使用配置），全局路由选 Config（配置）。在 Settings（设置）的配置更新中启用 Auto Background Update（自动后台更新），间隔选 1 天，并启用 GeoLite2 数据库更新和 iOS Background App Refresh（后台 App 刷新）。本地配置引用的公开规则集可刷新。首次使用时重新编译配置，检查规则集下载状态，再测试 Wi-Fi 与蜂窝切换。iOS 决定实际后台运行时间。 |
+
+个人规则保存在私有仓库。GitHub 在源码变更后构建产物，计划于每天新加坡时间 10:17 检查公开上游和真实内核的代表性分流。异常进入私有仓库的 Issue。客户端各自从上游拉取公开数据。以后修改 `custom.yaml` 或生成器时，比对文件头的 `rules-version`，重新导入变动的个人文件。已保存的本地脚本和配置由设备持有。
+
+规则仅对已进入 TUN / VPN 的流量生效。首次设置后分别打开一个国内视频、一个海外网站和一个 AI 服务，检查连接日志及浏览器看到的 IP、DNS、WebRTC 出口。FlClash 的最终配置还取决于 App 的覆写和分应用 VPN 范围。[FlClash 的配置合并](https://github.com/concord-net/FlClash/blob/v0.9.5/lib/common/task.dart) · [Shadowrocket 更新与规则说明](https://github.com/lowertop/Shadowrocket)
+
 ## 保护范围
 
 - 日常分流允许国内域名、国内 IP 和私网直连。Mihomo 仅对私网及认证探测域名保留系统 DNS 例外。代理节点域名默认通过直连的纯 IP DoH 解析，解析方可见节点域名。
-- Mihomo 的域名代理规则和末尾匹配均带拒绝兜底，避免不支持 UDP 的节点跳过代理后落入直连。TCP/UDP 853 优先拒绝，依赖强制私人 DNS 的程序可能断网。443 上的 DoH 无法用端口区分。规则仅覆盖进入内核的连接，无法保护客户端退出后的流量或保证节点实际出口地区。
+- 主力 Mihomo 配置需要支持 `fake-ip-filter-mode: rule` 的内核。显式屏蔽域名得到空 DNS 应答；显式代理的子域名即使位于直连父域名之下，也保留 Fake-IP 映射，让后续连接按域名分流。本地节点同名时保留第一个名称，后续节点使用空闲编号。更换同名节点的订阅顺序后，复核 AI 组所选出口。
+- Mihomo 的代理规则带拒绝兜底。三端优先拒绝进入普通分流的 TCP/UDP 853 和 53，已被 TUN 接管的 53 查询交给内部 DNS。应用强制使用外部专用解析器时可能报错。443 上的 DoH 随 HTTPS 连接分流。
 - 订阅下载、规则更新和系统自带服务需按客户端检查。使用 AI 桌面端时另见 [Windows Guard](tools/windows-ai-tun-guard/README.md)。
 - **自定义规则优先级最高**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 之前，已默认修复 `category-games@cn` 误伤 Steam 创意工坊（`steamusercontent.com`）、`apple@cn` 误伤 Apple Intelligence（`guzzoni.apple.com`、`configuration.ls.apple.com`），并预补未进上游的国内视频/PCDN 域（`nexusedgeio.com`、`bytevcloudapi.com`、`bytevcloudvod.com`、`byteicdn.com`）。
-- **每日自动进化 + 换节点一劳永逸**：底层统一通过官方 `cdn.jsdelivr.net` 对接全量活跃日更上游（`MetaCubeX/meta-rules-dat` + `Loyalsoldier/surge-rules` + `Repcz/Tool`，已剔除已归档停更的 `blackmatrix7/ios_rule_script`）；每周一自动巡检全部上游链接的 HTTP 200、严格规则白名单与 GitHub 仓库存活性（自动拦截 `archived` / 长期停更），异常自动开 GitHub Issue 告警并在恢复后自关闭。
+- 公开规则源使用 MetaCubeX、Loyalsoldier 和 Repcz，由 jsDelivr 分发。每日巡检查格式、代表性域名和上游仓库状态。
 
 > **⚠️ 安全约定**：本仓库保持 **Private（私有）**，**切勿写入任何节点密码、UUID 或机场订阅链接**。
 
@@ -29,7 +42,7 @@ proxy-rules-hub/
 ├── custom.yaml                         # 唯一需要日常编辑的文件（自定义直连/代理/屏蔽域名）
 ├── scripts/build.py                    # 零依赖构建脚本（内置域名清洗、CDN 单源常量 `JSDELIVR_HOST`）
 ├── tests/test_rules.py                 # 离线 P0 防泄露、CN2 正则、IPv6 顺序回归测试（零依赖）
-├── .github/workflows/build.yml         # CI 自动构建 + 全端 P0 门禁 + 每周全量上游巡检与原生 Issue 告警
+├── .github/workflows/build.yml         # CI 自动构建、每日上游巡检与私有 Issue 告警
 ├── tools/windows-ai-tun-guard/         # （可选）Windows 4 大 AI 桌面软件单程序 TUN 防直连防火墙工具
 └── dist/
     ├── clash-verge/Script.js           # Clash Verge Rev / Mihomo Party / FlClash 全局脚本
@@ -50,7 +63,7 @@ proxy-rules-hub/
 
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
 1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
-2. 在 FlClash 的 Scripts（脚本）里绑定 `Script.js`。保持 Rule（规则）模式、TUN（虚拟网卡）、Strict Route（严格路由）和 IPv6 开启，关闭客户端额外 DNS 覆写。Global（全局）模式会跳过 AI 隔离和端口规则。
+2. 在 FlClash 的 Scripts（脚本）里绑定 `Script.js`。两端使用 Rule（规则）模式，开启 TUN（虚拟网卡）和 IPv6，关闭额外 DNS 上游覆写。Windows 开启 Strict Route（严格路由）。Android 的系统 VPN 和 DNS 劫持设置见上表。Global（全局）模式会跳过 AI 隔离和端口规则。
 3. 刷新订阅后在 Proxies（代理）中分别选择普通和 AI 专用出口。AI 组只使用名称筛选后的节点，空组拒绝。节点标签不能证明出口地区，请自行核验。只有远程提供者时，脚本无法预知其可用性，内核空组拒绝，日常直连仍保留。脚本能识别的空订阅仅保留私网 IP 直连。
 4. 订阅自带的 DNS、ECS、hosts、额外监听器和路由排除不再继承。依赖私有解析的节点需单独在可信本地配置中指定准确的节点地址，避免通配映射。检查 Runtime Config（运行配置）是否仍被客户端二次覆写，确认 TUN、DNS 劫持、路由排除与最后两条规则。
 5. 修改后运行 `python -W error scripts/build.py` 和 `python -m unittest discover -s tests -v`。测试自动检测 Node、Windows PowerShell、Mihomo 和本地 Geo 数据。可通过 `MIHOMO_BIN`、`MIHOMO_DATA` 指定内核和数据目录。真实内核测试只使用临时目录、模拟配置和回环地址。

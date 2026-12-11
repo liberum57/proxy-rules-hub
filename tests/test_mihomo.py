@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import time
 import unittest
 
 from test_privacy import BLOCKED, HOST, NODE, ROOT, generate
+import build
 
 CORE = os.environ.get("MIHOMO_BIN") or shutil.which("mihomo")
 DATA = Path(os.environ.get("MIHOMO_DATA", Path(os.environ.get("APPDATA", "")) /
@@ -49,7 +51,7 @@ class RealCoreTests(unittest.TestCase):
                                         capture_output=True, creationflags=FLAGS)
                 self.assertEqual(result.returncode, 0, (result.stdout + result.stderr).decode("utf8", "replace"))
 
-            fixtures = [{"proxies": [HOST]}, {"proxies": [HOST, BLOCKED]},
+            fixtures = [{"proxies": [HOST]}, {"proxies": [HOST, BLOCKED]}, {"proxies": [HOST, dict(HOST, port=10)]},
                         {"proxies": [BLOCKED]}, {"proxies": [], "rules": ["MATCH,DIRECT"]},
                         {"proxy-providers": {"local": {"type": "inline", "payload": [BLOCKED]}}}]
             for out in generate(fixtures):
@@ -147,19 +149,76 @@ class RealCoreTests(unittest.TestCase):
                                 dest.recv(1024)
                 self.assertIn(b"using DIRECT" if delivered else b"using REJECT", log_path.read_bytes())
 
-    def test_853_rejects_tcp_and_udp_before_direct(self):
+    def test_unintercepted_dns_ports_reject_before_direct(self):
         generated, = generate([{"proxies": [HOST]}])
-        # Deliberately put a local direct rule after the generated first rule.
-        rules = [generated["rules"][0], "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "MATCH,REJECT"]
+        rules = generated["rules"][:2] + ["IP-CIDR,127.0.0.0/8,DIRECT,no-resolve", "MATCH,REJECT"]
         with tempfile.TemporaryDirectory() as td, bind(True) as sender:
             with self.run_loopback_core(td, rules=rules) as (port, log_path):
-                with self.open_socks(port) as conn:
-                    self.send_socks_connect(conn, bytes([1]) + socket.inet_aton("127.0.0.1"), 853)
-                    conn.sendall(b"test")
-                    self.wait_for_route(log_path, b"[TCP]", b"DstPort(853)", b"using REJECT")
-                with self.open_socks(port) as conn:
-                    self.send_socks_udp(conn, sender, 853, b"local-dns-port-test")
-                    self.wait_for_route(log_path, b"[UDP]", b"DstPort(853)", b"using REJECT")
+                for dst in (53, 853):
+                    marker = f"DstPort({dst})".encode()
+                    with self.open_socks(port) as conn:
+                        self.send_socks_connect(conn, bytes([1]) + socket.inet_aton("127.0.0.1"), dst)
+                        conn.sendall(b"test")
+                        self.wait_for_route(log_path, b"[TCP]", marker, b"using REJECT")
+                    with self.open_socks(port) as conn:
+                        self.send_socks_udp(conn, sender, dst, b"local-dns-port-test")
+                        self.wait_for_route(log_path, b"[UDP]", marker, b"using REJECT")
+
+    @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
+    def test_public_geodata_routes_and_custom_private_exception(self):
+        cfg = {"proxy_domains": ["steamusercontent.com"], "reject_domains": ["router.lan"], "direct_domains": []}
+        # Every label terminates in REJECT. Observe the full decision with the
+        # actual Geo databases, without sending application traffic outside.
+        labels = {"PROXY": "OVERSEAS", build.AI_GROUP: "AI", "DIRECT": "DOMESTIC"}
+        rules = [",".join(labels.get(p, p) for p in r.split(",")) for r in build.mihomo_rules(cfg, build.AI_GROUP)]
+        groups = [{"name": n, "type": "select", "proxies": ["REJECT"]} for n in labels.values()]
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("geosite.dat", "geoip.dat"):
+                shutil.copyfile(DATA / name, Path(td) / name)
+            with self.run_loopback_core(td, rules=rules, **{"geodata-mode": True, "proxy-groups": groups}) as (port, log):
+                for domain, target in [("www.bilibili.com", "DOMESTIC"), ("www.jd.com", "DOMESTIC"),
+                                       ("github.com", "OVERSEAS"), ("steamusercontent.com", "OVERSEAS"),
+                                       ("chatgpt.com", "AI"), ("router.lan", "REJECT"), ("printer.lan", "DOMESTIC")]:
+                    with self.subTest(domain=domain), self.open_socks(port) as conn:
+                        name = domain.encode()
+                        self.send_socks_connect(conn, bytes([3, len(name)]) + name, 443)
+                        conn.sendall(b"test")
+                        self.wait_for_route(log, name, b"using " + target.encode())
+
+    @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
+    def test_dns_reject_beats_private_ai_and_nested_direct(self):
+        cfg = {"reject_domains": ["openai.com", "router.lan", "blocked.example"],
+               "direct_domains": ["sub.blocked.example", "cdn.test"], "proxy_domains": ["foreign.cdn.test"]}
+        dns = generate([{"proxies": [HOST]}])[0]["dns"]
+        # Keep the generated order and substitute local RCODE responses for
+        # external resolvers. The blocked policy itself remains unchanged.
+        policy = build.dns_policies(cfg, build.AI_GROUP)
+        other = ["rcode://name_error"]
+        policy = {k: v if v == ["rcode://success"] else other for k, v in policy.items()}
+        with tempfile.TemporaryDirectory() as td, bind(True) as client:
+            shutil.copyfile(DATA / "geosite.dat", Path(td) / "geosite.dat")
+            with bind(True) as holder:
+                addr = holder.getsockname()
+            dns.update({"listen": f"{addr[0]}:{addr[1]}", "nameserver-policy": policy,
+                        "fake-ip-filter": build.get_fake_ip_filter(cfg), "nameserver": other,
+                        "default-nameserver": ["127.0.0.1"], "proxy-server-nameserver": other,
+                        "direct-nameserver": other})
+            with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
+                for domain, qtype, rcode, answers in [
+                    ("openai.com", 1, 0, 0), ("openai.com", 16, 0, 0), ("router.lan", 16, 0, 0),
+                    ("sub.blocked.example", 16, 0, 0), ("chatgpt.com", 16, 3, 0),
+                    ("foreign.cdn.test", 1, 0, 1), ("local.cdn.test", 1, 3, 0),
+                    ("stun.example.com", 1, 3, 0),
+                ]:
+                    with self.subTest(domain=domain, qtype=qtype):
+                        qname = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
+                        query = struct.pack("!6H", 1, 256, 1, 0, 0, 0) + qname + b"\0" + struct.pack("!2H", qtype, 1)
+                        client.sendto(query, addr)
+                        response = client.recv(2048)
+                        header = struct.unpack("!6H", response[:12])
+                        self.assertEqual((header[1] & 15, header[3]), (rcode, answers))
+                        if answers:
+                            self.assertEqual(response[-4:-2], bytes([198, 18]))
 
     def test_geoip_matches_literal_without_resolving_unknown_domain(self):
         generated, = generate([{"proxies": [HOST]}])

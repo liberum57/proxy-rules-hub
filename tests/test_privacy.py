@@ -39,6 +39,9 @@ def groups(output):
 
 @unittest.skipUnless(NODE, "Node is required for script execution")
 class ScriptPrivacyTests(unittest.TestCase):
+    def test_verge_sync_distinguishes_empty_and_detects_dns_drift(self):
+        subprocess.run([NODE, str(ROOT / "tests/test_verge_runtime.cjs")], check=True, timeout=10)
+
     def test_empty_subscriptions_never_restore_original_rules(self):
         bad = {"rules": ["MATCH,DIRECT"], "mode": "direct", "dns": {"nameserver": ["system"]}}
         cases = [None, {}, bad, dict(bad, proxies=[]),
@@ -91,6 +94,15 @@ class ScriptPrivacyTests(unittest.TestCase):
         self.assertEqual(inline["proxy-providers"]["local"]["payload"], [HOST, BLOCKED])
         self.assertEqual(groups(inline)["AI 专用"]["use"], ["local"])
         self.assertEqual(groups(rejected)["AI 专用"]["proxies"], ["REJECT"])
+
+    def test_duplicate_nodes_keep_existing_labels_and_numerical_suffixes(self):
+        nodes = [HOST, dict(HOST, port=10), dict(HOST, name="SG-01 [2]"), dict(HOST, port=11)]
+        static, inline = generate([{"proxies": nodes}, {"proxy-providers": {
+            "sub": {"type": "inline", "payload": nodes}}}])
+        expected = ["SG-01", "SG-01 [3]", "SG-01 [2]", "SG-01 [4]"]
+        self.assertEqual(groups(static)["AI 专用"]["proxies"], expected)
+        self.assertEqual([p["name"] for p in inline["proxy-providers"]["sub"]["payload"]], expected)
+        self.assertEqual([p["port"] for p in static["proxies"]], [9, 10, 9, 11])
 
     def test_untrusted_dns_tun_and_listeners(self):
         case = {"proxies": [HOST], "hosts": {"+.com": "127.0.0.1"}, "listeners": [{"proxy": "DIRECT"}],
@@ -164,6 +176,13 @@ class MobileAndGuardTests(unittest.TestCase):
                 self.assertTrue(line.endswith(",no-resolve"))
         self.assertIn("DOMAIN-SUFFIX,local.example,DIRECT", rules)
         self.assertIn("DOMAIN-SUFFIX,openai.com,PROXY", rules)
+        ordered = [*build.DNS_PORT_GUARD, "DOMAIN-SUFFIX,deny.example,REJECT",
+                   "DOMAIN-SUFFIX,proxy.example,PROXY", "DOMAIN-SUFFIX,local.example,DIRECT",
+                   "DOMAIN-SUFFIX,openai.com,PROXY", build.APPLE_RULES_URLS["private"],
+                   build.APPLE_RULES_URLS["ai"], build.APPLE_RULES_URLS["apple_cn"],
+                   "GEOIP,CN,DIRECT,no-resolve", "IP-CIDR6,::/0,REJECT,no-resolve", "FINAL,PROXY"]
+        positions = [rules.index(item) for item in ordered]
+        self.assertEqual(positions, sorted(positions))
 
     def test_guard_install_contract(self):
         folder = ROOT / "tools/windows-ai-tun-guard"

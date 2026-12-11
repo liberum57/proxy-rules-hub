@@ -1,5 +1,5 @@
 // Clash Verge Rev / Mihomo Party / FlClash · 日常分流
-// rules-version: e3c6bba48d72
+// rules-version: 94bdeb1391c6
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
@@ -49,9 +49,29 @@ function uniqueList(arr) {
   return out;
 }
 
+// Preserve the first label and give later collisions a free label. Reserve the
+// original labels first so e.g. a real "SG [2]" keeps its existing identity.
+function subscriptionNodes(nodes) {
+  const valid = (Array.isArray(nodes) ? nodes : []).filter(validNode);
+  const reserved = Object.create(null);
+  const next = Object.create(null);
+  valid.forEach(function (node) { reserved[node.name] = true; });
+  return valid.map(function (node) {
+    const base = node.name;
+    if (!next[base]) {
+      next[base] = 2;
+      return node;
+    }
+    let label;
+    do { label = base + " [" + (next[base]++) + "]"; } while (reserved[label]);
+    reserved[label] = true;
+    return Object.assign({}, node, {name: label});
+  });
+}
+
 function main(config, profileName) {
   if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
-  config.proxies = (Array.isArray(config.proxies) ? config.proxies : []).filter(validNode);
+  config.proxies = subscriptionNodes(config.proxies);
   const realProxyNames = config.proxies.map(function (p) { return p.name; });
   const providers = config["proxy-providers"];
   const providerNames = providers && typeof providers === "object" && !Array.isArray(providers)
@@ -59,7 +79,7 @@ function main(config, profileName) {
         const p = providers[name];
         if (name === "__proto__" || !p || !/^(http|file|inline)$/.test(p.type)) return false;
         if (p.type === "inline") {
-          p.payload = Array.isArray(p.payload) ? p.payload.filter(validNode) : [];
+          p.payload = subscriptionNodes(p.payload);
           return p.payload.length > 0;
         }
         return p.type === "http" ? !!p.url : !!p.path;
@@ -229,21 +249,106 @@ function main(config, profileName) {
   });
   config["allow-lan"] = false;
   const policies = {
-    "geosite:private": [
-      "system"
-    ],
-    "+.ms,+.steamusercontent.com,+.guzzoni.apple.com,+.configuration.ls.apple.com,+.webpubsub.azure.com": [
+    "+.ms": [
       "https://1.1.1.1/dns-query#PROXY",
       "https://8.8.8.8/dns-query#PROXY"
     ],
-    "+.captive.apple.com,+.connectivitycheck.platform.hicloud.com,+.msftconnecttest.com,+.msftncsi.com": [
+    "+.steamusercontent.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.guzzoni.apple.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.configuration.ls.apple.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.webpubsub.azure.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.captive.apple.com": [
       "system"
     ],
-    "+.nexusedgeio.com,+.bytevcloudapi.com,+.bytevcloudvod.com,+.byteicdn.com": [
+    "+.connectivitycheck.platform.hicloud.com": [
+      "system"
+    ],
+    "+.msftconnecttest.com": [
+      "system"
+    ],
+    "+.msftncsi.com": [
+      "system"
+    ],
+    "+.nexusedgeio.com": [
       "https://223.5.5.5/dns-query#DIRECT",
       "https://1.12.12.12/dns-query#DIRECT"
     ],
-    "+.openai.com,+.chatgpt.com,+.oaistatic.com,+.oaiusercontent.com,+.claude.ai,+.claude.com,+.anthropic.com,+.claudeusercontent.com,+.gemini.google.com,+.generativelanguage.googleapis.com,+.aistudio.google.com,+.antigravity.google,+.daily-cloudcode-pa.googleapis.com": [
+    "+.bytevcloudapi.com": [
+      "https://223.5.5.5/dns-query#DIRECT",
+      "https://1.12.12.12/dns-query#DIRECT"
+    ],
+    "+.bytevcloudvod.com": [
+      "https://223.5.5.5/dns-query#DIRECT",
+      "https://1.12.12.12/dns-query#DIRECT"
+    ],
+    "+.byteicdn.com": [
+      "https://223.5.5.5/dns-query#DIRECT",
+      "https://1.12.12.12/dns-query#DIRECT"
+    ],
+    "geosite:private": [
+      "system"
+    ],
+    "+.openai.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.chatgpt.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.oaistatic.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.oaiusercontent.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.claude.ai": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.claude.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.anthropic.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.claudeusercontent.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.gemini.google.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.generativelanguage.googleapis.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.aistudio.google.com": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.antigravity.google": [
+      "https://1.1.1.1/dns-query#AI 专用",
+      "https://8.8.8.8/dns-query#AI 专用"
+    ],
+    "+.daily-cloudcode-pa.googleapis.com": [
       "https://1.1.1.1/dns-query#AI 专用",
       "https://8.8.8.8/dns-query#AI 专用"
     ],
@@ -272,41 +377,53 @@ function main(config, profileName) {
     "use-system-hosts": false,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
-    "fake-ip-filter-mode": "blacklist",
+    "fake-ip-filter-mode": "rule",
     "fake-ip-filter": [
-    "geosite:private",
-    "+.lan",
-    "+.local",
-    "+.arpa",
-    "time.*.com",
-    "time.*.gov",
-    "time.*.edu.cn",
-    "time.*.apple.com",
-    "time-ios.apple.com",
-    "ntp.*.com",
-    "+.pool.ntp.org",
-    "stun.*.*",
-    "stun.*.*.*",
-    "+.stun.*.*",
-    "+.stun.*.*.*",
-    "+.stun.*.*.*.*",
-    "localhost.ptlogin2.qq.com",
-    "localhost.sec.qq.com",
-    "localhost.weixin.qq.com",
-    "localhost.work.weixin.qq.com",
-    "+.srv.nintendo.net",
-    "+.stun.playstation.net",
-    "xbox.*.microsoft.com",
-    "xnotify.xboxlive.com",
-    "+.mcdn.bilivideo.cn",
-    "+.captive.apple.com",
-    "+.connectivitycheck.platform.hicloud.com",
-    "+.msftconnecttest.com",
-    "+.msftncsi.com",
-    "+.nexusedgeio.com",
-    "+.bytevcloudapi.com",
-    "+.bytevcloudvod.com",
-    "+.byteicdn.com"
+    "DOMAIN-SUFFIX,ms,fake-ip",
+    "DOMAIN-SUFFIX,steamusercontent.com,fake-ip",
+    "DOMAIN-SUFFIX,guzzoni.apple.com,fake-ip",
+    "DOMAIN-SUFFIX,configuration.ls.apple.com,fake-ip",
+    "DOMAIN-SUFFIX,webpubsub.azure.com,fake-ip",
+    "DOMAIN-SUFFIX,captive.apple.com,real-ip",
+    "DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,real-ip",
+    "DOMAIN-SUFFIX,msftconnecttest.com,real-ip",
+    "DOMAIN-SUFFIX,msftncsi.com,real-ip",
+    "DOMAIN-SUFFIX,nexusedgeio.com,real-ip",
+    "DOMAIN-SUFFIX,bytevcloudapi.com,real-ip",
+    "DOMAIN-SUFFIX,bytevcloudvod.com,real-ip",
+    "DOMAIN-SUFFIX,byteicdn.com,real-ip",
+    "DOMAIN-SUFFIX,openai.com,fake-ip",
+    "DOMAIN-SUFFIX,chatgpt.com,fake-ip",
+    "DOMAIN-SUFFIX,oaistatic.com,fake-ip",
+    "DOMAIN-SUFFIX,oaiusercontent.com,fake-ip",
+    "DOMAIN-SUFFIX,claude.ai,fake-ip",
+    "DOMAIN-SUFFIX,claude.com,fake-ip",
+    "DOMAIN-SUFFIX,anthropic.com,fake-ip",
+    "DOMAIN-SUFFIX,claudeusercontent.com,fake-ip",
+    "DOMAIN-SUFFIX,gemini.google.com,fake-ip",
+    "DOMAIN-SUFFIX,generativelanguage.googleapis.com,fake-ip",
+    "DOMAIN-SUFFIX,aistudio.google.com,fake-ip",
+    "DOMAIN-SUFFIX,antigravity.google,fake-ip",
+    "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,fake-ip",
+    "GEOSITE,private,real-ip",
+    "DOMAIN-SUFFIX,lan,real-ip",
+    "DOMAIN-SUFFIX,local,real-ip",
+    "DOMAIN-SUFFIX,arpa,real-ip",
+    "DOMAIN-SUFFIX,pool.ntp.org,real-ip",
+    "DOMAIN-SUFFIX,srv.nintendo.net,real-ip",
+    "DOMAIN-SUFFIX,stun.playstation.net,real-ip",
+    "DOMAIN-SUFFIX,mcdn.bilivideo.cn,real-ip",
+    "DOMAIN,time-ios.apple.com,real-ip",
+    "DOMAIN,localhost.ptlogin2.qq.com,real-ip",
+    "DOMAIN,localhost.sec.qq.com,real-ip",
+    "DOMAIN,localhost.weixin.qq.com,real-ip",
+    "DOMAIN,localhost.work.weixin.qq.com,real-ip",
+    "DOMAIN,xnotify.xboxlive.com,real-ip",
+    "DOMAIN-REGEX,^time\\.[^.]+\\.(com|gov|edu\\.cn|apple\\.com)$,real-ip",
+    "DOMAIN-REGEX,^ntp\\.[^.]+\\.com$,real-ip",
+    "DOMAIN-REGEX,^xbox\\.[^.]+\\.microsoft\\.com$,real-ip",
+    "DOMAIN-REGEX,(^|\\.)stun\\.[^.]+\\.[^.]+(\\.[^.]+)?(\\.[^.]+)?$,real-ip",
+    "MATCH,fake-ip"
   ],
     "default-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
     "respect-rules": true,
@@ -324,6 +441,12 @@ function main(config, profileName) {
     config.dns["fake-ip-filter"] = [];
     config.rules = [
     "DST-PORT,853,REJECT",
+    "DST-PORT,53,REJECT",
+    "DOMAIN-SUFFIX,ms,REJECT",
+    "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
+    "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
+    "DOMAIN-SUFFIX,configuration.ls.apple.com,REJECT",
+    "DOMAIN-SUFFIX,webpubsub.azure.com,REJECT",
     "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
     "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
     "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
@@ -341,8 +464,7 @@ function main(config, profileName) {
   } else {
     config.rules = [
     "DST-PORT,853,REJECT",
-    "GEOSITE,private,DIRECT",
-    "GEOIP,private,DIRECT,no-resolve",
+    "DST-PORT,53,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",
@@ -361,6 +483,8 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,bytevcloudapi.com,DIRECT",
     "DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT",
     "DOMAIN-SUFFIX,byteicdn.com,DIRECT",
+    "GEOSITE,private,DIRECT",
+    "GEOIP,private,DIRECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT",
     "DOMAIN-SUFFIX,openai.com,AI 专用",
     "DOMAIN-SUFFIX,openai.com,REJECT",

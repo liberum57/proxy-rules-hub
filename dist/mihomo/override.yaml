@@ -51,41 +51,53 @@ dns:
   use-system-hosts: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-  fake-ip-filter-mode: blacklist
+  fake-ip-filter-mode: rule
   fake-ip-filter:
-    - "geosite:private"
-    - "+.lan"
-    - "+.local"
-    - "+.arpa"
-    - "time.*.com"
-    - "time.*.gov"
-    - "time.*.edu.cn"
-    - "time.*.apple.com"
-    - "time-ios.apple.com"
-    - "ntp.*.com"
-    - "+.pool.ntp.org"
-    - "stun.*.*"
-    - "stun.*.*.*"
-    - "+.stun.*.*"
-    - "+.stun.*.*.*"
-    - "+.stun.*.*.*.*"
-    - "localhost.ptlogin2.qq.com"
-    - "localhost.sec.qq.com"
-    - "localhost.weixin.qq.com"
-    - "localhost.work.weixin.qq.com"
-    - "+.srv.nintendo.net"
-    - "+.stun.playstation.net"
-    - "xbox.*.microsoft.com"
-    - "xnotify.xboxlive.com"
-    - "+.mcdn.bilivideo.cn"
-    - "+.captive.apple.com"
-    - "+.connectivitycheck.platform.hicloud.com"
-    - "+.msftconnecttest.com"
-    - "+.msftncsi.com"
-    - "+.nexusedgeio.com"
-    - "+.bytevcloudapi.com"
-    - "+.bytevcloudvod.com"
-    - "+.byteicdn.com"
+    - "DOMAIN-SUFFIX,ms,fake-ip"
+    - "DOMAIN-SUFFIX,steamusercontent.com,fake-ip"
+    - "DOMAIN-SUFFIX,guzzoni.apple.com,fake-ip"
+    - "DOMAIN-SUFFIX,configuration.ls.apple.com,fake-ip"
+    - "DOMAIN-SUFFIX,webpubsub.azure.com,fake-ip"
+    - "DOMAIN-SUFFIX,captive.apple.com,real-ip"
+    - "DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,real-ip"
+    - "DOMAIN-SUFFIX,msftconnecttest.com,real-ip"
+    - "DOMAIN-SUFFIX,msftncsi.com,real-ip"
+    - "DOMAIN-SUFFIX,nexusedgeio.com,real-ip"
+    - "DOMAIN-SUFFIX,bytevcloudapi.com,real-ip"
+    - "DOMAIN-SUFFIX,bytevcloudvod.com,real-ip"
+    - "DOMAIN-SUFFIX,byteicdn.com,real-ip"
+    - "DOMAIN-SUFFIX,openai.com,fake-ip"
+    - "DOMAIN-SUFFIX,chatgpt.com,fake-ip"
+    - "DOMAIN-SUFFIX,oaistatic.com,fake-ip"
+    - "DOMAIN-SUFFIX,oaiusercontent.com,fake-ip"
+    - "DOMAIN-SUFFIX,claude.ai,fake-ip"
+    - "DOMAIN-SUFFIX,claude.com,fake-ip"
+    - "DOMAIN-SUFFIX,anthropic.com,fake-ip"
+    - "DOMAIN-SUFFIX,claudeusercontent.com,fake-ip"
+    - "DOMAIN-SUFFIX,gemini.google.com,fake-ip"
+    - "DOMAIN-SUFFIX,generativelanguage.googleapis.com,fake-ip"
+    - "DOMAIN-SUFFIX,aistudio.google.com,fake-ip"
+    - "DOMAIN-SUFFIX,antigravity.google,fake-ip"
+    - "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,fake-ip"
+    - "GEOSITE,private,real-ip"
+    - "DOMAIN-SUFFIX,lan,real-ip"
+    - "DOMAIN-SUFFIX,local,real-ip"
+    - "DOMAIN-SUFFIX,arpa,real-ip"
+    - "DOMAIN-SUFFIX,pool.ntp.org,real-ip"
+    - "DOMAIN-SUFFIX,srv.nintendo.net,real-ip"
+    - "DOMAIN-SUFFIX,stun.playstation.net,real-ip"
+    - "DOMAIN-SUFFIX,mcdn.bilivideo.cn,real-ip"
+    - "DOMAIN,time-ios.apple.com,real-ip"
+    - "DOMAIN,localhost.ptlogin2.qq.com,real-ip"
+    - "DOMAIN,localhost.sec.qq.com,real-ip"
+    - "DOMAIN,localhost.weixin.qq.com,real-ip"
+    - "DOMAIN,localhost.work.weixin.qq.com,real-ip"
+    - "DOMAIN,xnotify.xboxlive.com,real-ip"
+    - "DOMAIN-REGEX,^time\\.[^.]+\\.(com|gov|edu\\.cn|apple\\.com)$,real-ip"
+    - "DOMAIN-REGEX,^ntp\\.[^.]+\\.com$,real-ip"
+    - "DOMAIN-REGEX,^xbox\\.[^.]+\\.microsoft\\.com$,real-ip"
+    - "DOMAIN-REGEX,(^|\\.)stun\\.[^.]+\\.[^.]+(\\.[^.]+)?(\\.[^.]+)?$,real-ip"
+    - "MATCH,fake-ip"
   default-nameserver: ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"]
   respect-rules: true
   proxy-server-nameserver: ["https://223.5.5.5/dns-query#DIRECT", "https://1.12.12.12/dns-query#DIRECT"]
@@ -93,17 +105,80 @@ dns:
   direct-nameserver-follow-policy: true
   nameserver: ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-query#PROXY"]
   nameserver-policy:
-    "geosite:private":
-      - "system"
-    "+.ms,+.steamusercontent.com,+.guzzoni.apple.com,+.configuration.ls.apple.com,+.webpubsub.azure.com":
+    "+.ms":
       - "https://1.1.1.1/dns-query#PROXY"
       - "https://8.8.8.8/dns-query#PROXY"
-    "+.captive.apple.com,+.connectivitycheck.platform.hicloud.com,+.msftconnecttest.com,+.msftncsi.com":
+    "+.steamusercontent.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.guzzoni.apple.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.configuration.ls.apple.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.webpubsub.azure.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.captive.apple.com":
       - "system"
-    "+.nexusedgeio.com,+.bytevcloudapi.com,+.bytevcloudvod.com,+.byteicdn.com":
+    "+.connectivitycheck.platform.hicloud.com":
+      - "system"
+    "+.msftconnecttest.com":
+      - "system"
+    "+.msftncsi.com":
+      - "system"
+    "+.nexusedgeio.com":
       - "https://223.5.5.5/dns-query#DIRECT"
       - "https://1.12.12.12/dns-query#DIRECT"
-    "+.openai.com,+.chatgpt.com,+.oaistatic.com,+.oaiusercontent.com,+.claude.ai,+.claude.com,+.anthropic.com,+.claudeusercontent.com,+.gemini.google.com,+.generativelanguage.googleapis.com,+.aistudio.google.com,+.antigravity.google,+.daily-cloudcode-pa.googleapis.com":
+    "+.bytevcloudapi.com":
+      - "https://223.5.5.5/dns-query#DIRECT"
+      - "https://1.12.12.12/dns-query#DIRECT"
+    "+.bytevcloudvod.com":
+      - "https://223.5.5.5/dns-query#DIRECT"
+      - "https://1.12.12.12/dns-query#DIRECT"
+    "+.byteicdn.com":
+      - "https://223.5.5.5/dns-query#DIRECT"
+      - "https://1.12.12.12/dns-query#DIRECT"
+    "geosite:private":
+      - "system"
+    "+.openai.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.chatgpt.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.oaistatic.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.oaiusercontent.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.claude.ai":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.claude.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.anthropic.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.claudeusercontent.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.gemini.google.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.generativelanguage.googleapis.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.aistudio.google.com":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.antigravity.google":
+      - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
+      - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
+    "+.daily-cloudcode-pa.googleapis.com":
       - "https://1.1.1.1/dns-query#AI \u4e13\u7528"
       - "https://8.8.8.8/dns-query#AI \u4e13\u7528"
     "geosite:category-ai-!cn":
@@ -121,8 +196,7 @@ dns:
 
 rules:
   - DST-PORT,853,REJECT
-  - GEOSITE,private,DIRECT
-  - GEOIP,private,DIRECT,no-resolve
+  - DST-PORT,53,REJECT
   - DOMAIN-SUFFIX,ms,PROXY
   - DOMAIN-SUFFIX,ms,REJECT
   - DOMAIN-SUFFIX,steamusercontent.com,PROXY
@@ -141,6 +215,8 @@ rules:
   - DOMAIN-SUFFIX,bytevcloudapi.com,DIRECT
   - DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT
   - DOMAIN-SUFFIX,byteicdn.com,DIRECT
+  - GEOSITE,private,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
   - AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT
   - DOMAIN-SUFFIX,openai.com,AI 专用
   - DOMAIN-SUFFIX,openai.com,REJECT

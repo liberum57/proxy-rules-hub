@@ -159,39 +159,28 @@ def split_direct_domains(cfg):
 
 
 def get_fake_ip_filter(cfg):
-    extra_fake_ip = [f"+.{d}" for d in cfg["direct_domains"]]
-    base_fake_ip = [
-        "geosite:private",
-        "+.lan",
-        "+.local",
-        "+.arpa",
-        "time.*.com",
-        "time.*.gov",
-        "time.*.edu.cn",
-        "time.*.apple.com",
-        "time-ios.apple.com",
-        "ntp.*.com",
-        "+.pool.ntp.org",
-        "stun.*.*",
-        "stun.*.*.*",
-        "+.stun.*.*",
-        "+.stun.*.*.*",
-        "+.stun.*.*.*.*",
-        "localhost.ptlogin2.qq.com",
-        "localhost.sec.qq.com",
-        "localhost.weixin.qq.com",
-        "localhost.work.weixin.qq.com",
-        "+.srv.nintendo.net",
-        "+.stun.playstation.net",
-        "xbox.*.microsoft.com",
-        "xnotify.xboxlive.com",
-        "+.mcdn.bilivideo.cn",
-    ]
-    out = []
-    for item in base_fake_ip + extra_fake_ip:
-        if item not in out:
-            out.append(item)
-    return out
+    # Preserve the domain on TUN connections to explicitly proxied names,
+    # even beneath a direct CDN or LAN suffix. Rejected names need the empty
+    # DNS response instead of a synthetic address.
+    rules = []
+    for domains, action in [(cfg["reject_domains"], "real-ip"), (cfg["proxy_domains"], "fake-ip"),
+                            (cfg["direct_domains"], "real-ip"), (AI_SUFFIXES, "fake-ip")]:
+        rules.extend(f"DOMAIN-SUFFIX,{domain},{action}" for domain in domains)
+    rules.append("GEOSITE,private,real-ip")
+    for domain in ("lan", "local", "arpa", "pool.ntp.org", "srv.nintendo.net",
+                   "stun.playstation.net", "mcdn.bilivideo.cn"):
+        rules.append(f"DOMAIN-SUFFIX,{domain},real-ip")
+    for domain in ("time-ios.apple.com", "localhost.ptlogin2.qq.com", "localhost.sec.qq.com",
+                   "localhost.weixin.qq.com", "localhost.work.weixin.qq.com", "xnotify.xboxlive.com"):
+        rules.append(f"DOMAIN,{domain},real-ip")
+    rules.extend([
+        r"DOMAIN-REGEX,^time\.[^.]+\.(com|gov|edu\.cn|apple\.com)$,real-ip",
+        r"DOMAIN-REGEX,^ntp\.[^.]+\.com$,real-ip",
+        r"DOMAIN-REGEX,^xbox\.[^.]+\.microsoft\.com$,real-ip",
+        r"DOMAIN-REGEX,(^|\.)stun\.[^.]+\.[^.]+(\.[^.]+)?(\.[^.]+)?$,real-ip",
+        "MATCH,fake-ip",
+    ])
+    return rules
 
 
 def get_mihomo_quic_overseas_rule():
@@ -214,22 +203,25 @@ INFO_NODE_PATTERN = '剩余流量|流量剩余|已用流量|重置流量|流量�
 AI_BLOCKED_STRICT_PATTERN = '香港|澳门|俄罗斯|中国|回国|北京|上海|深圳|广州|成都|白俄|伊朗|朝鲜|🇭🇰|🇲🇴|🇷🇺|🇨🇳|🇧🇾|🇮🇷|🇰🇵|(?:^|[^A-Za-z])(?:LED|BY)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])SHA(?:[^A-Za-z0-9]|0[0-9]|$)'
 AI_BLOCKED_EN_PATTERN = 'hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|north\\s*korea|(?:^|[^A-Za-z])(?:ru|mo|ir|kp|hk|hkg|hkt|hkbn|mfm|mow|svo|pek|pkx|pvg|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)'
 PROVIDER_EXCLUDE_TYPE = 'Direct|Reject|RejectDrop|Compatible|Pass|PassRule|Rematch'
+DNS_PORT_GUARD = ["DST-PORT,853,REJECT", "DST-PORT,53,REJECT"]
 
 
 def mihomo_rules(cfg, ai_target="PROXY"):
     # Mihomo skips unsupported UDP adapters. Fail at the SAME match before
     # a less specific domain, CN IP or the core's implicit DIRECT can win.
-    rules = ["DST-PORT,853,REJECT"]
+    # TUN hands intercepted DNS to the internal resolver before route lookup.
+    # If a client only hijacks UDP, an ordinary TCP/53 flow must not fall through.
+    rules = DNS_PORT_GUARD.copy()
 
     def guarded(match, target="PROXY"):
         rules.extend([f"{match},{target}", f"{match},REJECT"])
 
-    rules.extend(["GEOSITE,private,DIRECT", "GEOIP,private,DIRECT,no-resolve"])
     for domain in cfg["reject_domains"]:
         rules.append(f"DOMAIN-SUFFIX,{domain},REJECT")
     for domain in cfg["proxy_domains"]:
         guarded(f"DOMAIN-SUFFIX,{domain}")
     rules.extend(f"DOMAIN-SUFFIX,{d},DIRECT" for d in cfg["direct_domains"])
+    rules.extend(["GEOSITE,private,DIRECT", "GEOIP,private,DIRECT,no-resolve"])
     # AI precedes the broad @cn lists. Keep QUIC rejection ahead of its TCP route.
     rules.append("AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT")
     for domain in AI_SUFFIXES:
@@ -249,16 +241,23 @@ def mihomo_rules(cfg, ai_target="PROXY"):
 def dns_policies(cfg, ai_target="PROXY"):
     captive, direct = split_direct_domains(cfg)
     policies = {}
+    higher_priority = set()
 
     def suffixes(domains, upstream):
-        if domains:
-            policies[",".join("+." + d for d in domains)] = upstream
+        # Routing is first-match, while adjacent DNS suffixes use the longest
+        # match. Omit lower-priority children shadowed by an earlier parent.
+        for domain in domains:
+            labels = domain.split(".")
+            if any(".".join(labels[i:]) in higher_priority for i in range(len(labels))):
+                continue
+            policies["+." + domain] = upstream
+        higher_priority.update(domains)
 
-    policies["geosite:private"] = ["system"]
     suffixes(cfg["reject_domains"], ["rcode://success"])
     suffixes(cfg["proxy_domains"], REMOTE_DOH)
     suffixes(captive, ["system"])
     suffixes(direct, CN_DOH)
+    policies["geosite:private"] = ["system"]
     ai_doh = [url.replace("#PROXY", "#" + ai_target) for url in REMOTE_DOH]
     suffixes(AI_SUFFIXES, ai_doh)
     policies["geosite:category-ai-!cn"] = ai_doh
@@ -273,7 +272,9 @@ def build_clash_verge_script(cfg):
     rules = mihomo_rules(cfg, AI_GROUP)
     fake_ip_filter = get_fake_ip_filter(cfg)
     # This branch must work even on a fresh device with no Geo databases.
-    empty_rules = ["DST-PORT,853,REJECT"] + [
+    empty_rules = DNS_PORT_GUARD + [
+        f"DOMAIN-SUFFIX,{domain},REJECT" for domain in cfg["reject_domains"] + cfg["proxy_domains"]
+    ] + [
         f"{kind},{net},DIRECT,no-resolve" for kind, net in INLINE_PRIVATE_CIDRS
     ] + ["MATCH,REJECT"]
 
@@ -330,9 +331,29 @@ function uniqueList(arr) {{
   return out;
 }}
 
+// Preserve the first label and give later collisions a free label. Reserve the
+// original labels first so e.g. a real "SG [2]" keeps its existing identity.
+function subscriptionNodes(nodes) {{
+  const valid = (Array.isArray(nodes) ? nodes : []).filter(validNode);
+  const reserved = Object.create(null);
+  const next = Object.create(null);
+  valid.forEach(function (node) {{ reserved[node.name] = true; }});
+  return valid.map(function (node) {{
+    const base = node.name;
+    if (!next[base]) {{
+      next[base] = 2;
+      return node;
+    }}
+    let label;
+    do {{ label = base + " [" + (next[base]++) + "]"; }} while (reserved[label]);
+    reserved[label] = true;
+    return Object.assign({{}}, node, {{name: label}});
+  }});
+}}
+
 function main(config, profileName) {{
   if (!config || typeof config !== "object" || Array.isArray(config)) config = {{}};
-  config.proxies = (Array.isArray(config.proxies) ? config.proxies : []).filter(validNode);
+  config.proxies = subscriptionNodes(config.proxies);
   const realProxyNames = config.proxies.map(function (p) {{ return p.name; }});
   const providers = config["proxy-providers"];
   const providerNames = providers && typeof providers === "object" && !Array.isArray(providers)
@@ -340,7 +361,7 @@ function main(config, profileName) {{
         const p = providers[name];
         if (name === "__proto__" || !p || !/^(http|file|inline)$/.test(p.type)) return false;
         if (p.type === "inline") {{
-          p.payload = Array.isArray(p.payload) ? p.payload.filter(validNode) : [];
+          p.payload = subscriptionNodes(p.payload);
           return p.payload.length > 0;
         }}
         return p.type === "http" ? !!p.url : !!p.path;
@@ -518,7 +539,7 @@ function main(config, profileName) {{
     "use-system-hosts": false,
     "enhanced-mode": "fake-ip",
     "fake-ip-range": "198.18.0.1/16",
-    "fake-ip-filter-mode": "blacklist",
+    "fake-ip-filter-mode": "rule",
     "fake-ip-filter": {js_block(fake_ip_filter)},
     "default-nameserver": {json.dumps(BOOTSTRAP)},
     "respect-rules": true,
@@ -604,7 +625,7 @@ def build_mihomo_override_yaml(cfg):
         "  use-system-hosts: false",
         "  enhanced-mode: fake-ip",
         "  fake-ip-range: 198.18.0.1/16",
-        "  fake-ip-filter-mode: blacklist",
+        "  fake-ip-filter-mode: rule",
         "  fake-ip-filter:" + ("" if fake_ip_filter else " []"),
         *(f"    - {json.dumps(item)}" for item in fake_ip_filter),
         "  default-nameserver: " + json.dumps(BOOTSTRAP),
@@ -995,18 +1016,19 @@ def build_singbox_full_dns_route(cfg):
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
-def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False):
+def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False, shadowrocket=False):
     direct_lines = [f"DOMAIN-SUFFIX,{d},DIRECT" for d in cfg["direct_domains"]]
     reject_lines = [f"DOMAIN-SUFFIX,{d},REJECT" for d in cfg["reject_domains"]]
     proxy_lines = [f"DOMAIN-SUFFIX,{d},PROXY" for d in cfg["proxy_domains"]]
     inline_priv = [f"{kind},{cidr},DIRECT,no-resolve" for kind, cidr in INLINE_PRIVATE_CIDRS]
 
-    lines = [
-        "[Rule]",
+    private_lines = [
         "# [1] 局域网与私有地址直连（全部显式内联 no-resolve）",
         f"RULE-SET,{APPLE_RULES_URLS['private']},DIRECT",
+        *inline_priv,
     ]
-    lines.extend(inline_priv)
+    lines = ["[Rule]"]
+    lines.extend(DNS_PORT_GUARD if shadowrocket else private_lines)
 
     if reject_lines or proxy_lines or direct_lines:
         lines.append("")
@@ -1014,6 +1036,12 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
         lines.extend(reject_lines)
         lines.extend(proxy_lines)
         lines.extend(direct_lines)
+
+    ai_rule = f"RULE-SET,{APPLE_RULES_URLS['ai']},PROXY"
+    if shadowrocket:
+        lines.extend(f"DOMAIN-SUFFIX,{domain},PROXY" for domain in AI_SUFFIXES)
+        lines.extend(private_lines)
+        lines.append(ai_rule)
 
     lines.extend(
         [
@@ -1024,7 +1052,7 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
             f"RULE-SET,{APPLE_RULES_URLS['apple_cn']},DIRECT",
             "",
             "# [4] 海外 AI / GFW / 非中国域名优先（0 DOMAIN-REGEX 原生 Surge 语法；已实测 gfw.txt 含 135 条 proxy.txt 未收录域名故保留）",
-            f"RULE-SET,{APPLE_RULES_URLS['ai']},PROXY",
+            *([] if shadowrocket else [ai_rule]),
             f"RULE-SET,{APPLE_RULES_URLS['gfw']},PROXY",
             f"DOMAIN-SET,{APPLE_RULES_URLS['proxy_domain_set']},PROXY",
             "",
@@ -1078,12 +1106,8 @@ def build_shadowrocket_conf(cfg):
         "use-local-host-item-for-proxy = false",
     ]
     parts.extend(["always-real-ip = *.lan, *.local, *.arpa", ""])
-    rules = _build_surge_style_rules(cfg, "FINAL,PROXY")
-    # Keep high-value domains local even when remote lists fail to download.
-    rules = [line for line in rules if not line.startswith("#")]
-    idx = rules.index(f"RULE-SET,{APPLE_RULES_URLS['steam_cn']},DIRECT")
-    rules[idx:idx] = [f"DOMAIN-SUFFIX,{d},PROXY" for d in AI_SUFFIXES]
-    parts.extend(rules)
+    rules = _build_surge_style_rules(cfg, "FINAL,PROXY", shadowrocket=True)
+    parts.extend(line for line in rules if not line.startswith("#"))
     parts.extend(["", "[Host]", "localhost = 127.0.0.1", ""])
     return versioned("\n".join(parts), "#")
 
