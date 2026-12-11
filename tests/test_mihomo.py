@@ -82,6 +82,8 @@ class RealCoreTests(unittest.TestCase):
         cfg = {"socks-port": port, "bind-address": "127.0.0.1", "allow-lan": False,
                "mode": "rule", "log-level": "debug", "ipv6": False, "tun": {"enable": False},
                "dns": {"enable": False}, **overrides}
+        probe = b"core-ready.invalid"
+        cfg["rules"] = ["DOMAIN,core-ready.invalid,REJECT", *cfg["rules"]]
         path = Path(directory) / "loopback.yaml"
         path.write_text(json.dumps(cfg), "utf8")
         log_path = Path(directory) / "core.log"
@@ -89,13 +91,26 @@ class RealCoreTests(unittest.TestCase):
             proc = subprocess.Popen([CORE, "-d", directory, "-f", str(path)], cwd=directory,
                                     stdout=log, stderr=subprocess.STDOUT, creationflags=FLAGS)
             try:
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + 12
                 while time.monotonic() < deadline and proc.poll() is None:
                     try:
-                        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                            break
+                        # The listener accepts before the tunnel dispatches its
+                        # first connection. Wait for a real route decision.
+                        with self.open_socks(port) as conn:
+                            self.send_socks_connect(conn, bytes([3, len(probe)]) + probe, 80)
+                            conn.sendall(b"ready")
+                            observed = False
+                            for _ in range(10):
+                                observed = any(probe in line and b"using REJECT" in line
+                                               for line in log_path.read_bytes().splitlines())
+                                if observed:
+                                    break
+                                time.sleep(0.025)
+                            if observed:
+                                break
                     except OSError:
-                        time.sleep(0.04)
+                        pass
+                    time.sleep(0.05)
                 else:
                     self.fail(log_path.read_bytes())
                 yield port, log_path
