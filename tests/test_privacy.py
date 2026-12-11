@@ -150,6 +150,7 @@ class ScriptPrivacyTests(unittest.TestCase):
             if target in ("AI 专用", "PROXY"):
                 self.assertEqual(rules[i + 1], match + ",REJECT")
         self.assertLess(rules.index("GEOSITE,category-ai-!cn,REJECT"), rules.index("GEOSITE,cn,DIRECT"))
+        self.assertLess(rules.index("GEOSITE,cn,DIRECT"), rules.index("GEOIP,private,DIRECT,no-resolve"))
         self.assertLess(rules.index("GEOIP,CN,DIRECT,no-resolve"), rules.index("IP-CIDR6,::/0,REJECT,no-resolve"))
 
 
@@ -180,6 +181,7 @@ class MobileAndGuardTests(unittest.TestCase):
                    "DOMAIN-SUFFIX,proxy.example,PROXY", "DOMAIN-SUFFIX,local.example,DIRECT",
                    "DOMAIN-SUFFIX,openai.com,PROXY", build.APPLE_RULES_URLS["private"],
                    build.APPLE_RULES_URLS["ai"], build.APPLE_RULES_URLS["apple_cn"],
+                   build.APPLE_RULES_URLS["direct_domain_set"], "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
                    "GEOIP,CN,DIRECT,no-resolve", "IP-CIDR6,::/0,REJECT,no-resolve", "FINAL,PROXY"]
         positions = [rules.index(item) for item in ordered]
         self.assertEqual(positions, sorted(positions))

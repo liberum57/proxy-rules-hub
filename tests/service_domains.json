@@ -1,0 +1,12 @@
+{
+  "domestic": [
+    "www.bilibili.com", "api.bilibili.com", "upos-sz-mirrorcos.bilivideo.com",
+    "wx.qq.com", "v.qq.com", "www.douyin.com", "music.163.com",
+    "www.taobao.com", "www.jd.com", "api.m.jd.com", "openapi.alipay.com", "restapi.amap.com"
+  ],
+  "overseas": [
+    "github.com", "api.github.com", "raw.githubusercontent.com", "www.youtube.com",
+    "accounts.google.com", "oauth2.googleapis.com"
+  ],
+  "ai": ["chatgpt.com", "auth.openai.com", "api.anthropic.com"]
+}

@@ -48,7 +48,11 @@
         "steamusercontent.com",
         "guzzoni.apple.com",
         "configuration.ls.apple.com",
-        "webpubsub.azure.com"
+        "webpubsub.azure.com",
+        "accounts.google.com",
+        "oauth2.googleapis.com",
+        "github.com",
+        "raw.githubusercontent.com"
       ],
       "server": "dns-remote"
     },

@@ -221,7 +221,7 @@ def mihomo_rules(cfg, ai_target="PROXY"):
     for domain in cfg["proxy_domains"]:
         guarded(f"DOMAIN-SUFFIX,{domain}")
     rules.extend(f"DOMAIN-SUFFIX,{d},DIRECT" for d in cfg["direct_domains"])
-    rules.extend(["GEOSITE,private,DIRECT", "GEOIP,private,DIRECT,no-resolve"])
+    rules.append("GEOSITE,private,DIRECT")
     # AI precedes the broad @cn lists. Keep QUIC rejection ahead of its TCP route.
     rules.append("AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT")
     for domain in AI_SUFFIXES:
@@ -231,7 +231,9 @@ def mihomo_rules(cfg, ai_target="PROXY"):
                   "GEOSITE,apple@cn,DIRECT", get_mihomo_quic_overseas_rule()])
     guarded("GEOSITE,gfw")
     guarded("GEOSITE,geolocation-!cn")
-    rules.extend(["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT,no-resolve",
+    # A known domain wins even if sniffing also supplied a local address.
+    # Literal LAN and domestic addresses still work for apps using HTTPDNS.
+    rules.extend(["GEOSITE,cn,DIRECT", "GEOIP,private,DIRECT,no-resolve", "GEOIP,CN,DIRECT,no-resolve",
                   "IP-CIDR6,::/0,REJECT,no-resolve"])
     rules.append("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
     guarded("MATCH")
@@ -1025,10 +1027,9 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
     private_lines = [
         "# [1] 局域网与私有地址直连（全部显式内联 no-resolve）",
         f"RULE-SET,{APPLE_RULES_URLS['private']},DIRECT",
-        *inline_priv,
     ]
     lines = ["[Rule]"]
-    lines.extend(DNS_PORT_GUARD if shadowrocket else private_lines)
+    lines.extend(DNS_PORT_GUARD if shadowrocket else private_lines + inline_priv)
 
     if reject_lines or proxy_lines or direct_lines:
         lines.append("")
@@ -1058,6 +1059,7 @@ def _build_surge_style_rules(cfg, final_line, include_overseas_quic_reject=False
             "",
             "# [5] 国内域名（低内存 DOMAIN-SET）& 国内 IP 直连（含国内视频 PCDN/HTTPDNS 裸 IPv6；no-resolve 防止未知海外域名触发本地 DNS 泄露）",
             f"DOMAIN-SET,{APPLE_RULES_URLS['direct_domain_set']},DIRECT",
+            *(inline_priv if shadowrocket else []),
             "GEOIP,CN,DIRECT,no-resolve",
             "",
             "# [5b] 拦截剩余海外裸 IPv6（位于 GEOIP,CN 之后：放行国内 IPv6 直连，同时 100% 封堵海外 5G 双栈旁路泄露）",

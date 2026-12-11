@@ -22,6 +22,10 @@
         "domain:guzzoni.apple.com",
         "domain:configuration.ls.apple.com",
         "domain:webpubsub.azure.com",
+        "domain:accounts.google.com",
+        "domain:oauth2.googleapis.com",
+        "domain:github.com",
+        "domain:raw.githubusercontent.com",
         "geosite:category-ai-!cn",
         "geosite:gfw",
         "geosite:geolocation-!cn"
@@ -36,6 +40,10 @@
         "domain:guzzoni.apple.com",
         "domain:configuration.ls.apple.com",
         "domain:webpubsub.azure.com",
+        "domain:accounts.google.com",
+        "domain:oauth2.googleapis.com",
+        "domain:github.com",
+        "domain:raw.githubusercontent.com",
         "geosite:category-ai-!cn",
         "geosite:gfw",
         "geosite:geolocation-!cn"

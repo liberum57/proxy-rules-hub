@@ -220,12 +220,14 @@ jobs:
               )
 
           # 1. Strict whitelist check for DOMAIN-SET lists
+          with open("tests/service_domains.json", encoding="utf-8") as f:
+              services = json.load(f)
+          domestic = set(services["domestic"])
+          overseas = set(services["overseas"] + services["ai"])
           domain_set_line_re = re.compile(r"^\.?[a-zA-Z0-9*_-]+(?:\.[a-zA-Z0-9*_-]+)*$")
           for u in sorted(domain_set_urls):
               try:
                   body, _ = fetch_with_retry(u, method="GET", timeout=20)
-                  domestic = {"www.bilibili.com", "www.jd.com"}
-                  overseas = {"github.com", "www.youtube.com", "chatgpt.com"}
                   expected = {APPLE_RULES_URLS["direct_domain_set"]: domestic,
                               APPLE_RULES_URLS["proxy_domain_set"]: overseas}.get(u)
                   entries = {line.strip() for line in body.splitlines()}

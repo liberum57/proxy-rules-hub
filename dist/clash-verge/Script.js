@@ -1,5 +1,5 @@
 // Clash Verge Rev / Mihomo Party / FlClash · 日常分流
-// rules-version: 94bdeb1391c6
+// rules-version: 38bc93734c33
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
@@ -269,6 +269,22 @@ function main(config, profileName) {
       "https://1.1.1.1/dns-query#PROXY",
       "https://8.8.8.8/dns-query#PROXY"
     ],
+    "+.accounts.google.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.oauth2.googleapis.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.github.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.raw.githubusercontent.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
     "+.captive.apple.com": [
       "system"
     ],
@@ -384,6 +400,10 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,guzzoni.apple.com,fake-ip",
     "DOMAIN-SUFFIX,configuration.ls.apple.com,fake-ip",
     "DOMAIN-SUFFIX,webpubsub.azure.com,fake-ip",
+    "DOMAIN-SUFFIX,accounts.google.com,fake-ip",
+    "DOMAIN-SUFFIX,oauth2.googleapis.com,fake-ip",
+    "DOMAIN-SUFFIX,github.com,fake-ip",
+    "DOMAIN-SUFFIX,raw.githubusercontent.com,fake-ip",
     "DOMAIN-SUFFIX,captive.apple.com,real-ip",
     "DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,real-ip",
     "DOMAIN-SUFFIX,msftconnecttest.com,real-ip",
@@ -447,6 +467,10 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
     "DOMAIN-SUFFIX,configuration.ls.apple.com,REJECT",
     "DOMAIN-SUFFIX,webpubsub.azure.com,REJECT",
+    "DOMAIN-SUFFIX,accounts.google.com,REJECT",
+    "DOMAIN-SUFFIX,oauth2.googleapis.com,REJECT",
+    "DOMAIN-SUFFIX,github.com,REJECT",
+    "DOMAIN-SUFFIX,raw.githubusercontent.com,REJECT",
     "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
     "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
     "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
@@ -475,6 +499,14 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,configuration.ls.apple.com,REJECT",
     "DOMAIN-SUFFIX,webpubsub.azure.com,PROXY",
     "DOMAIN-SUFFIX,webpubsub.azure.com,REJECT",
+    "DOMAIN-SUFFIX,accounts.google.com,PROXY",
+    "DOMAIN-SUFFIX,accounts.google.com,REJECT",
+    "DOMAIN-SUFFIX,oauth2.googleapis.com,PROXY",
+    "DOMAIN-SUFFIX,oauth2.googleapis.com,REJECT",
+    "DOMAIN-SUFFIX,github.com,PROXY",
+    "DOMAIN-SUFFIX,github.com,REJECT",
+    "DOMAIN-SUFFIX,raw.githubusercontent.com,PROXY",
+    "DOMAIN-SUFFIX,raw.githubusercontent.com,REJECT",
     "DOMAIN-SUFFIX,captive.apple.com,DIRECT",
     "DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,DIRECT",
     "DOMAIN-SUFFIX,msftconnecttest.com,DIRECT",
@@ -484,7 +516,6 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT",
     "DOMAIN-SUFFIX,byteicdn.com,DIRECT",
     "GEOSITE,private,DIRECT",
-    "GEOIP,private,DIRECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT",
     "DOMAIN-SUFFIX,openai.com,AI 专用",
     "DOMAIN-SUFFIX,openai.com,REJECT",
@@ -523,6 +554,7 @@ function main(config, profileName) {
     "GEOSITE,geolocation-!cn,PROXY",
     "GEOSITE,geolocation-!cn,REJECT",
     "GEOSITE,cn,DIRECT",
+    "GEOIP,private,DIRECT,no-resolve",
     "GEOIP,CN,DIRECT,no-resolve",
     "IP-CIDR6,::/0,REJECT,no-resolve",
     "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT",

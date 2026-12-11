@@ -189,7 +189,13 @@ class RealCoreTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_public_geodata_routes_and_custom_private_exception(self):
-        cfg = {"proxy_domains": ["steamusercontent.com"], "reject_domains": ["router.lan"], "direct_domains": []}
+        cfg = build.parse_custom_yaml(build.CUSTOM_YAML)
+        cfg["reject_domains"].append("router.lan")
+        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
+        cases = [(host, label) for category, label in (("domestic", "DOMESTIC"), ("overseas", "OVERSEAS"), ("ai", "AI"))
+                 for host in services[category]]
+        cases.extend([("steamusercontent.com", "OVERSEAS"), ("router.lan", "REJECT"), ("printer.lan", "DOMESTIC"),
+                      ("unlisted-host.route-audit-sample.com", "OVERSEAS")])
         # Every label terminates in REJECT. Observe the full decision with the
         # actual Geo databases, without sending application traffic outside.
         labels = {"PROXY": "OVERSEAS", build.AI_GROUP: "AI", "DIRECT": "DOMESTIC"}
@@ -199,14 +205,44 @@ class RealCoreTests(unittest.TestCase):
             for name in ("geosite.dat", "geoip.dat"):
                 shutil.copyfile(DATA / name, Path(td) / name)
             with self.run_loopback_core(td, rules=rules, **{"geodata-mode": True, "proxy-groups": groups}) as (port, log):
-                for domain, target in [("www.bilibili.com", "DOMESTIC"), ("www.jd.com", "DOMESTIC"),
-                                       ("github.com", "OVERSEAS"), ("steamusercontent.com", "OVERSEAS"),
-                                       ("chatgpt.com", "AI"), ("router.lan", "REJECT"), ("printer.lan", "DOMESTIC")]:
+                for domain, target in cases:
                     with self.subTest(domain=domain), self.open_socks(port) as conn:
                         name = domain.encode()
                         self.send_socks_connect(conn, bytes([3, len(name)]) + name, 443)
                         conn.sendall(b"test")
                         self.wait_for_route(log, name, b"using " + target.encode())
+                for ip, family, atyp in [("192.168.1.1", socket.AF_INET, 1), ("223.5.5.5", socket.AF_INET, 1),
+                                         ("2400:3200::1", socket.AF_INET6, 4)]:
+                    with self.subTest(ip=ip), self.open_socks(port) as conn:
+                        self.send_socks_connect(conn, bytes([atyp]) + socket.inet_pton(family, ip), 443)
+                        conn.sendall(b"test")
+                        self.wait_for_route(log, ip.encode(), b"using DOMESTIC")
+
+    @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
+    def test_daily_service_dns_uses_expected_upstream(self):
+        dns = generate([{"proxies": [HOST]}])[0]["dns"]
+        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
+        services["overseas"].append("unlisted-host.route-audit-sample.com")
+        # Distinct local response codes identify the chosen resolver. TXT avoids
+        # Fake-IP synthesis, so a policy misclassification is visible.
+        markers = {tuple(build.CN_DOH): "success", tuple(build.REMOTE_DOH): "name_error",
+                   tuple(url.replace("#PROXY", "#" + build.AI_GROUP) for url in build.REMOTE_DOH): "refused"}
+        for key, servers in dns["nameserver-policy"].items():
+            dns["nameserver-policy"][key] = ["rcode://" + markers.get(tuple(servers), "format_error")]
+        for key in ("nameserver", "proxy-server-nameserver", "direct-nameserver"):
+            dns[key] = ["rcode://" + markers[tuple(dns[key])]]
+        with tempfile.TemporaryDirectory() as td, bind(True) as client:
+            shutil.copyfile(DATA / "geosite.dat", Path(td) / "geosite.dat")
+            with bind(True) as holder:
+                addr = holder.getsockname()
+            dns.update({"listen": f"{addr[0]}:{addr[1]}", "default-nameserver": ["127.0.0.1"]})
+            with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
+                for category, code in (("domestic", 0), ("overseas", 3), ("ai", 5)):
+                    for domain in services[category]:
+                        with self.subTest(domain=domain):
+                            name = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
+                            client.sendto(struct.pack("!6H", 1, 256, 1, 0, 0, 0) + name + b"\0\0\x10\0\x01", addr)
+                            self.assertEqual(client.recv(2048)[3] & 15, code)
 
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_dns_reject_beats_private_ai_and_nested_direct(self):

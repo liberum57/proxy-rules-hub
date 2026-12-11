@@ -58,6 +58,10 @@ dns:
     - "DOMAIN-SUFFIX,guzzoni.apple.com,fake-ip"
     - "DOMAIN-SUFFIX,configuration.ls.apple.com,fake-ip"
     - "DOMAIN-SUFFIX,webpubsub.azure.com,fake-ip"
+    - "DOMAIN-SUFFIX,accounts.google.com,fake-ip"
+    - "DOMAIN-SUFFIX,oauth2.googleapis.com,fake-ip"
+    - "DOMAIN-SUFFIX,github.com,fake-ip"
+    - "DOMAIN-SUFFIX,raw.githubusercontent.com,fake-ip"
     - "DOMAIN-SUFFIX,captive.apple.com,real-ip"
     - "DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,real-ip"
     - "DOMAIN-SUFFIX,msftconnecttest.com,real-ip"
@@ -118,6 +122,18 @@ dns:
       - "https://1.1.1.1/dns-query#PROXY"
       - "https://8.8.8.8/dns-query#PROXY"
     "+.webpubsub.azure.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.accounts.google.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.oauth2.googleapis.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.github.com":
+      - "https://1.1.1.1/dns-query#PROXY"
+      - "https://8.8.8.8/dns-query#PROXY"
+    "+.raw.githubusercontent.com":
       - "https://1.1.1.1/dns-query#PROXY"
       - "https://8.8.8.8/dns-query#PROXY"
     "+.captive.apple.com":
@@ -207,6 +223,14 @@ rules:
   - DOMAIN-SUFFIX,configuration.ls.apple.com,REJECT
   - DOMAIN-SUFFIX,webpubsub.azure.com,PROXY
   - DOMAIN-SUFFIX,webpubsub.azure.com,REJECT
+  - DOMAIN-SUFFIX,accounts.google.com,PROXY
+  - DOMAIN-SUFFIX,accounts.google.com,REJECT
+  - DOMAIN-SUFFIX,oauth2.googleapis.com,PROXY
+  - DOMAIN-SUFFIX,oauth2.googleapis.com,REJECT
+  - DOMAIN-SUFFIX,github.com,PROXY
+  - DOMAIN-SUFFIX,github.com,REJECT
+  - DOMAIN-SUFFIX,raw.githubusercontent.com,PROXY
+  - DOMAIN-SUFFIX,raw.githubusercontent.com,REJECT
   - DOMAIN-SUFFIX,captive.apple.com,DIRECT
   - DOMAIN-SUFFIX,connectivitycheck.platform.hicloud.com,DIRECT
   - DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
@@ -216,7 +240,6 @@ rules:
   - DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT
   - DOMAIN-SUFFIX,byteicdn.com,DIRECT
   - GEOSITE,private,DIRECT
-  - GEOIP,private,DIRECT,no-resolve
   - AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT
   - DOMAIN-SUFFIX,openai.com,AI 专用
   - DOMAIN-SUFFIX,openai.com,REJECT
@@ -255,6 +278,7 @@ rules:
   - GEOSITE,geolocation-!cn,PROXY
   - GEOSITE,geolocation-!cn,REJECT
   - GEOSITE,cn,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
   - GEOIP,CN,DIRECT,no-resolve
   - IP-CIDR6,::/0,REJECT,no-resolve
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT

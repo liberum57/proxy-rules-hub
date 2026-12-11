@@ -25,7 +25,11 @@
       "domain:steamusercontent.com",
       "domain:guzzoni.apple.com",
       "domain:configuration.ls.apple.com",
-      "domain:webpubsub.azure.com"
+      "domain:webpubsub.azure.com",
+      "domain:accounts.google.com",
+      "domain:oauth2.googleapis.com",
+      "domain:github.com",
+      "domain:raw.githubusercontent.com"
     ],
     "enabled": true,
     "remarks": "2b. 自定义代理域名（高于 @cn，覆盖 Steam 创意工坊 / Apple AI / .ms 等）"

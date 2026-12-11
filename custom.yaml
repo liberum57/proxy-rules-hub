@@ -34,6 +34,11 @@ proxy_domains:
   - guzzoni.apple.com
   - configuration.ls.apple.com
   - webpubsub.azure.com
+  # 海外账号登录、API 与源码下载，固定到普通代理，不覆盖整个 Google CDN。
+  - accounts.google.com
+  - oauth2.googleapis.com
+  - github.com
+  - raw.githubusercontent.com
 
 # 强制屏蔽的域名后缀（如有需要拦截的域名可填在此处）
 reject_domains: []
