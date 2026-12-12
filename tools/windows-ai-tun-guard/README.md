@@ -2,6 +2,26 @@
 
 通过 Windows 防火墙按程序路径和本地源地址限制 ChatGPT、Codex、Claude、Gemini、Antigravity 的出站连接。ChatGPT 这一项覆盖 OpenAI.Codex、OpenAI.CodexPrimaryRuntime.* 和 OpenAI.ChatGPT* 包。Chrome 和 Edge 不在保护范围内。
 
+## 日常操作
+
+在本目录双击对应文件。除 Status 外，确认 User Account Control（用户账户控制）中的 Windows PowerShell，选择 Yes（是）。等待命令完成后再关闭窗口。
+
+| 操作 | 文件 | 作用 |
+| --- | --- | --- |
+| 启用、恢复或升级 | `Enable-Guard.cmd` | 安装受保护副本和两个计划任务，补齐并验证出站保护 |
+| 查看概览 | `Status-Guard.cmd` | 检查 TUN、规则数量和当前检测到的程序，普通权限可能看不到任务详情 |
+| 完整核验 | `Verify-Guard.cmd` | 检查部署副本、权限、任务与实际活动规则 |
+| 暂停 | `Disable-Guard.cmd` | 先停同步和提醒，再停本工具的防火墙规则，重启后仍暂停 |
+| 卸载 | `Uninstall-Guard.cmd` | 删除本工具的两项任务、规则与安装副本，保留本仓库 |
+
+暂停或卸载前退出敏感软件。只想关闭 TUN 用浏览器直连时保持 Guard 开启。不要同时运行多个管理命令。
+
+## 本地提醒
+
+- `AI-TUN-Guard-Sync` 每次同步后检查活动规则，同步失败时尝试用 Windows 本地消息提醒。不会把程序路径、IP 或错误详情发往远端。
+- `AI-TUN-Guard-Monitor` 每小时检查同步任务是否丢失、禁用、失败、长时间未运行及防火墙状态。收到名称为 Mihomo 的网络断开事件后延迟 8 秒检查。若最近 40 秒有该事件、接口未恢复且 Chrome 或 Edge 正在运行，则提示可能直连。主动关 TUN 也可能提醒。只查进程，无需访问网页记录。
+- 提醒限已登录且有 Explorer 的配置用户会话。消息显示约 45 秒，依赖 Windows 事件、计划任务和 msg.exe。睡眠、未登录、接口改名、监控任务自身故障均可能导致错过提醒。消息不能阻断浏览器连接。异常时保持 TUN 开启，先用 Verify 检查，必要时用 Enable 修复。
+
 ## 安装、升级与验证
 
 在当前用户的 64 位 Windows PowerShell (Administrator)（管理员）中，从本目录执行下列命令。先确认仓库脚本来源可信。直接覆盖安装可保留已有防火墙规则。
@@ -14,6 +34,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\AiTunGuard.ps1 -Action
 
 - 安装器将脚本和当前用户配置复制到 `%ProgramFiles%\AI-TUN-Guard`。目录及文件仅允许 SYSTEM 和 Administrators 完全控制。安装时若检测到异常权限、所有者或重解析点会停止，请先核查目录。SYSTEM 任务只使用受保护副本，拒绝从仓库直接执行 sync。旧版安装需立即重新执行 enable。
 - `verify` 检查安装目录、文件权限、脚本哈希、任务身份和命令、系统防火墙配置及当前扫描到的程序是否有匹配的活动规则。会显示计划任务最近运行结果，并对未找到的应用单独警告。它不模拟断线，也不验证真实网络出口。
-- 自动同步在登录、应用部署事件和每小时触发。单次限时 15 分钟，失败每隔 5 分钟重试，最多重试 3 次。优先补齐主程序路径，再处理辅助工具。规则有变更时自动复核 ActiveStore，安装完成时另做一次完整验证。新安装路径在同步成功前可能尚未受保护。扫描不完整时保留已有规则。应用或配置变更后可重新执行 enable 和 verify。
+- 自动同步在登录、应用部署事件和每小时触发。单次限时 15 分钟，失败每隔 5 分钟重试，最多重试 3 次。优先补齐主程序路径，再处理辅助工具。每次同步都复核 ActiveStore，安装完成时另做一次完整验证。新安装路径在同步成功前可能尚未受保护。扫描不完整时保留已有规则。应用或配置变更后可重新执行 enable 和 verify。
 - 默认允许本机回环、Mihomo TUN 和可选 v2rayN TUN 源地址。源地址匹配不校验虚拟网卡身份，也无法约束其他程序或代理内核代发的流量。请避免其他网卡复用这些地址。
 - `Status-Guard.cmd` 查看概览，`Disable-Guard.cmd` 暂停，`Uninstall-Guard.cmd` 删除规则、任务和安装副本。卸载前请关闭敏感程序。卸载不会删除仓库文件或安装目录中未知的文件。

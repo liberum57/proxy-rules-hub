@@ -37,7 +37,7 @@ function Resolve-TargetExecutables($Cfg) {
     [pscustomobject]@{App="ChatGPT";Path=$testPath}
 }
 function Get-NetFirewallRule($PolicyStore,$ErrorAction) {
-    [pscustomobject]@{Group="TEST"; Enabled="True"; Action="Block"; Profile="Any"; Direction="Outbound";
+    [pscustomobject]@{Group="TEST"; InstanceID="mock"; Enabled="True"; Action="Block"; Profile="Any"; Direction="Outbound";
                       DisplayName="AI-TUN-Guard [ChatGPT] app.exe"}
 }
 function Get-NetFirewallAddressFilter($ErrorAction) {
@@ -74,6 +74,27 @@ foreach ($scenario in @("empty", "partial", "add-failed", "current", "changed", 
 }
 if ((Get-ProtectionPriority 'C:\mock\ChatGPT.exe') -ge (Get-ProtectionPriority 'C:\mock\git.exe')) {
     throw "Desktop apps must be protected first"
+}
+if (!(Get-GuardWarning $true $false $true $false)) { throw "No failure alert" }
+if (!(Get-GuardWarning $false $true $false $true)) { throw "No disconnect alert" }
+if (Get-GuardWarning $false $true $true $true) { throw "Alert after reconnect" }
+if (Get-GuardWarning $false $true $false $false) { throw "Alert without browser" }
+if (Get-GuardWarning $false $false $false $true) { throw "Alert during regular direct use" }
+# Pausing must prevent the scheduled sync from re-enabling the rules.
+$script:events = @()
+$MonitorName = "mock-monitor"
+$TaskName = "mock-sync"
+$TaskArguments = "sync"
+$MonitorArguments = "monitor"
+$PowerShellExe = "mock"
+function Get-ScheduledTask($TaskName, $TaskPath, $ErrorAction) {
+    [pscustomobject]@{State="Running"; Actions=@([pscustomobject]@{Execute="mock";Arguments=$TaskName.Substring(5)})}
+}
+function Disable-ScheduledTask($TaskName, $TaskPath, $ErrorAction) { $script:events += "disable:$TaskName" }
+function Stop-ScheduledTask($TaskName, $TaskPath, $ErrorAction) { $script:events += "stop:$TaskName" }
+Stop-GuardTasks
+if (($script:events -join ",") -ne "disable:mock-monitor,stop:mock-monitor,disable:mock-sync,stop:mock-sync") {
+    throw "Scheduled task pause order is unsafe"
 }
 # Validate the command construction without touching Task Scheduler.
 $InstallDir = 'C:\Program Files\AI-TUN-Guard'
