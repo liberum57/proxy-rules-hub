@@ -24,7 +24,7 @@
 
 ## 自动检查与客户端差异
 
-每日任务会用 Mihomo 真实内核和公开 Geo 数据测试 65 个常用域名的路由与 DNS 策略，对比苹果端公开域名表，用固定版本和 SHA-256 校验的 sing-box、Xray 验证合成配置。Windows Guard 的模拟测试在推送和手动运行时执行。移动端系统权限、网络切换和应用自己的 DNS 需要真机核实。
+每日任务会用 Mihomo 真实内核和公开 Geo 数据测试 65 个常用域名的路由与 DNS 策略，核对苹果端公开域名表，并重放 Shadowrocket、Surge、Loon 的纯域名规则顺序。检查 10 份上游文本表的条目数，变化超过基线的 35% 且相差超过 10 条时告警。确认合理后更新 `scripts/audit.py`。巡检不阻止客户端自行刷新。用固定版本和 SHA-256 校验的 sing-box、Xray 验证合成配置。Mihomo 使用两个回环代理模拟主节点故障和恢复，并验证 DNS 失败时的策略。Windows Guard 的模拟测试在推送和手动运行时执行。移动端系统权限、网络切换和应用自己的 DNS 需要真机核实。
 
 - 7 个生态都将核心海外服务指向统一代理。各端均显式拒绝 853，DNS 劫持、53 端口处理与 IPv6 取决于客户端。v2rayN/v2rayNG 共用路由不直接封禁全部 IPv6，Xray 使用 IPv4 DNS。Surge 与 Loon 产物仅包含规则段，需核对主配置中的解析器与代理组。
 - Verge 更新个人脚本后，点击 Profiles（订阅）中的 Reactivate Profile（重新激活订阅），无需更新节点。运行 `tools/Test-VergeScriptSync.ps1` 核对分组、Geo 自动更新、TUN、DNS 和路由。固定出口时直接选节点。私有脚本不通过公开链接下发。
@@ -72,7 +72,7 @@ proxy-rules-hub/
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
 1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
 2. 在 FlClash 的 Scripts（脚本）里绑定 `Script.js`。两端使用 Rule（规则）模式，开启 TUN（虚拟网卡）和 IPv6，关闭额外 DNS 上游覆写。Windows 开启 Strict Route（严格路由）。Android 的系统 VPN 和 DNS 劫持设置见上表。Global（全局）模式会跳过域名、IP 和端口规则。
-3. 在 Proxies（代理）中给 `PROXY` 选择一个稳定节点。AI、登录、下载和其他海外服务共用这个组，节点地区由你选择。多节点或有提供者时提供“最低延迟”选项，每 300 秒按需测速，容差 50 毫秒。选择自动测速可能切换出口。仅有远程提供者时，列表加载前默认显示测速组。空组拒绝，脚本能识别的空订阅只放行私网 IP。内核的 GLOBAL 用于全局模式。
+3. 在 Proxies（代理）中给 `PROXY` 选择“故障转移”。海外网站、AI 与登录共用一个出口。多节点或有提供者时，首选“故障转移”，按订阅顺序选可用节点，每 120 秒按需检查。另有“最低延迟”每 300 秒按需测速，容差 50 毫秒。两组都用 HTTPS 204 测试，可手选固定节点。客户端可能记住旧选择。备选节点也应可信，切换会影响新连接，正在进行的会话可能需要重连。空组拒绝，脚本能识别的空订阅仅放行私网 IP。内核的 GLOBAL 用于全局模式。
 4. 订阅自带的 DNS、ECS、hosts、额外监听器和路由排除不再继承。依赖私有解析的节点需单独在可信本地配置中指定准确的节点地址，避免通配映射。检查 Runtime Config（运行配置）是否仍被客户端二次覆写，确认 TUN、DNS 劫持、路由排除与最后两条规则。
 5. 修改后运行 `python -W error scripts/build.py` 和 `python -m unittest discover -s tests -v`。测试自动检测 Node、Windows PowerShell、Mihomo 和本地 Geo 数据。可通过 `MIHOMO_BIN`、`MIHOMO_DATA` 指定内核和数据目录。真实内核测试只使用临时目录、模拟配置和回环地址。
 

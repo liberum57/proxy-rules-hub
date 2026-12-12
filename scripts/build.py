@@ -296,7 +296,7 @@ const TEST_URL = "https://www.gstatic.com/generate_204";
 
 function validNode(p) {{
   if (!p || typeof p.name !== "string" || !p.name.trim() || INFO_NODE_REGEX.test(p.name)) return false;
-  if (/^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|GLOBAL|PROXY|最低延迟)$/i.test(p.name.trim())) return false;
+  if (/^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|GLOBAL|PROXY|故障转移|最低延迟)$/i.test(p.name.trim())) return false;
   const type = typeof p.type === "string" ? p.type.trim() : "";
   return !!type && !/^(direct|reject|reject-drop|compatible|pass|pass-rule|rematch)$/i.test(type);
 }}
@@ -362,9 +362,9 @@ function main(config, profileName) {{
   const hasProviders = providerNames.length > 0;
   const hasMultipleNodes = realProxyNames.length > 1 || hasProviders;
 
-  // 默认使用实际节点，保留手动选择。只有选择最低延迟才会自动切换。
-  const mainGroupProxies = realProxyNames.slice();
-  if (hasMultipleNodes) mainGroupProxies.push("最低延迟");
+  // 未保存选择时按订阅顺序主备切换。仍可固定节点或手选最低延迟。
+  const mainGroupProxies = hasMultipleNodes
+    ? ["故障转移", "最低延迟"].concat(realProxyNames) : realProxyNames.slice();
 
   const mainGroup = {{
     name: "PROXY",
@@ -380,24 +380,22 @@ function main(config, profileName) {{
   proxyGroups.push(mainGroup);
 
   if (hasMultipleNodes) {{
-    const urlTestGroup = {{
-      name: "最低延迟",
-      type: "url-test",
-      url: TEST_URL,
-      interval: 300,
-      tolerance: 50,
-      lazy: true,
-      "empty-fallback": "REJECT",
-    }};
-    if (realProxyNames.length > 0) {{
-      urlTestGroup.proxies = realProxyNames.slice();
+    function healthGroup(name, type, interval) {{
+      const group = {{
+        name: name, type: type, url: TEST_URL, interval: interval,
+        timeout: 5000, lazy: true, "expected-status": "204", "empty-fallback": "REJECT",
+      }};
+      if (type === "url-test") group.tolerance = 50;
+      if (realProxyNames.length) group.proxies = realProxyNames.slice();
+      if (hasProviders) {{
+        group.use = providerNames;
+        group["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
+        group["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
+      }}
+      return group;
     }}
-    if (hasProviders) {{
-      urlTestGroup.use = providerNames;
-      urlTestGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
-      urlTestGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
-    }}
-    proxyGroups.push(urlTestGroup);
+    proxyGroups.push(healthGroup("故障转移", "fallback", 120));
+    proxyGroups.push(healthGroup("最低延迟", "url-test", 300));
   }}
 
   // 显式定义 GLOBAL 策略组（位于所有自定义组之后）：

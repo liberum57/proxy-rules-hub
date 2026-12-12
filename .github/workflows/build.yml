@@ -179,6 +179,8 @@ jobs:
           import sys
           sys.path.insert(0, "scripts")
           from build import APPLE_RULES_URLS
+          from audit import audit_profiles, audit_sizes
+          public_lists = {}
 
           def fetch_with_retry(url, method="GET", timeout=20, attempts=3, headers=None):
               last_exc = None
@@ -251,6 +253,7 @@ jobs:
                       matches = host in entries or any("." + ".".join(labels[i:]) in entries for i in range(len(labels)))
                       if matches != (host in expected):
                           failures.append(f"Unexpected domain classification for {host} in {u}")
+                  public_lists[u] = {s.strip() for s in body.splitlines() if s.strip() and not s.strip().startswith("#")}
                   valid_lines = 0
                   for line in body.splitlines():
                       s = line.strip()
@@ -271,6 +274,7 @@ jobs:
               try:
                   body, _ = fetch_with_retry(u, method="GET", timeout=20)
                   allowed = base_allowed + (("URL-REGEX,",) if u.endswith("/AI.list") else ())
+                  public_lists[u] = {s.strip() for s in body.splitlines() if s.strip() and not s.strip().startswith("#")}
                   valid_lines = 0
                   for line in body.splitlines():
                       s = line.strip()
@@ -286,6 +290,10 @@ jobs:
                       failures.append(f"Unexpectedly small RULE-SET ({valid_lines} lines) in {u}")
               except Exception as exc:
                   failures.append(str(exc))
+
+          failures.extend(audit_sizes(public_lists, APPLE_RULES_URLS))
+          if not failures:
+              failures.extend(audit_profiles(public_lists, services))
 
           # 3. Binary Geo/.srs assets: HTTP 200 & non-empty payload (fallback to ranged GET if Content-Length absent)
           for u in sorted(binary_urls):

@@ -72,13 +72,17 @@ class ScriptPrivacyTests(unittest.TestCase):
         for out, names in [(single, ["SG-01"]), (mixed, ["SG-01", "US CN2", "hk-01"]),
                            (provider, []), (both, ["SG-01", "hk-01"])]:
             g = groups(out)
-            auto = ["最低延迟"] if out is not single else []
+            auto = ["故障转移", "最低延迟"] if out is not single else []
             self.assertEqual(list(g), ["PROXY", *auto, "GLOBAL"])
-            self.assertEqual(g["PROXY"]["proxies"], names + auto)
+            self.assertEqual(g["PROXY"]["proxies"], auto + names)
             self.assertEqual(g["GLOBAL"]["proxies"][0], "PROXY")
             if auto:
-                self.assertEqual(g[auto[0]]["type"], "url-test")
-                self.assertEqual(g[auto[0]].get("proxies", []), names)
+                for group_name, kind in zip(auto, ["fallback", "url-test"]):
+                    self.assertEqual(g[group_name]["type"], kind)
+                    self.assertEqual(g[group_name].get("proxies", []), names)
+                    self.assertEqual(g[group_name]["expected-status"], "204")
+                self.assertEqual(g["故障转移"]["interval"], 120)
+                self.assertNotIn("tolerance", g["故障转移"])
             for group in g.values():
                 self.assertEqual(group["empty-fallback"], "REJECT")
                 self.assertNotIn("DIRECT", group.get("proxies", []))
@@ -98,14 +102,14 @@ class ScriptPrivacyTests(unittest.TestCase):
         inline, multi = generate([incoming, {"proxies": [dict(HOST, name="ru-01"), dict(HOST, name="mo-02")]}])
         self.assertEqual(inline["proxy-providers"]["local"]["payload"], [HOST, BLOCKED])
         self.assertEqual(groups(inline)["PROXY"]["use"], ["local"])
-        self.assertEqual(groups(multi)["PROXY"]["proxies"], ["ru-01", "mo-02", "最低延迟"])
+        self.assertEqual(groups(multi)["PROXY"]["proxies"], ["故障转移", "最低延迟", "ru-01", "mo-02"])
 
     def test_duplicate_nodes_keep_existing_labels_and_numerical_suffixes(self):
         nodes = [HOST, dict(HOST, port=10), dict(HOST, name="SG-01 [2]"), dict(HOST, port=11)]
         static, inline = generate([{"proxies": nodes}, {"proxy-providers": {
             "sub": {"type": "inline", "payload": nodes}}}])
         expected = ["SG-01", "SG-01 [3]", "SG-01 [2]", "SG-01 [4]"]
-        self.assertEqual(groups(static)["PROXY"]["proxies"], expected + ["最低延迟"])
+        self.assertEqual(groups(static)["PROXY"]["proxies"], ["故障转移", "最低延迟"] + expected)
         self.assertEqual([p["name"] for p in inline["proxy-providers"]["sub"]["payload"]], expected)
         self.assertEqual([p["port"] for p in static["proxies"]], [9, 10, 9, 11])
 

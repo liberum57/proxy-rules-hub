@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import build as builder  # noqa: E402
+import audit  # noqa: E402
 
 
 class CustomYamlParserTests(unittest.TestCase):
@@ -208,6 +209,23 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             else:
                 self.assertTrue(pair[1]["finalQuery"])
 
+    def test_upstream_safety_and_first_match(self):
+        sources = builder.APPLE_RULES_URLS
+        data = {sources[k]: range(v) for k, v in audit.BASELINES.items()}
+        self.assertEqual(audit.audit_sizes(data, sources), [])
+        data[sources["direct_domain_set"]] = range(200)
+        data[sources["proxy_domain_set"]] = range(90000)
+        self.assertEqual(len(audit.audit_sizes(data, sources)), 2)
+        tables = {"https://example.test/domains": audit.Domains([".example.com", "exact.test"])}
+        decide = audit.decisions("DOMAIN-SUFFIX,login.example.com,PROXY\nFINAL,PROXY\n"
+                                 "[Remote Rule]\nhttps://example.test/domains, policy=DIRECT, enabled=true", tables)
+        self.assertEqual(decide("login.example.com"), "PROXY")
+        self.assertEqual(decide("api.example.com"), "DIRECT")
+        self.assertEqual(decide("example.com"), "DIRECT")
+        self.assertEqual(decide("sub.exact.test"), "PROXY")
+        self.assertEqual(decide("exact.test"), "DIRECT")
+        self.assertEqual(decide("notexample.com"), "PROXY")
+
     def test_shared_overseas_pins(self):
         xray = json.loads(self._read("v2rayn/routing.json"))
         sb = json.loads(self._read("sing-box/route.json"))
@@ -240,7 +258,7 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertIn("exclude-filter", js)
         self.assertNotIn("ensureDirectTag", js)
         self.assertNotIn("AI 专用", js)
-        self.assertNotIn("故障转移", js)
+        self.assertIn('healthGroup("故障转移", "fallback", 120)', js)
         self.assertIn('"direct-nameserver-follow-policy": true', js)
         self.assertIn("direct-nameserver-follow-policy: true", yaml_txt)
         # macOS TUN compatibility: must NOT hardcode non-utun device name or mtu: 1500

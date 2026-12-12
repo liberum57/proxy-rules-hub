@@ -73,12 +73,20 @@ foreach ($key in @("route-address","route-exclude-address","route-address-set","
 $proxies = (Read-CoreJson "/proxies").proxies
 if (!$proxies.PROXY -or $proxies.PROXY.type -ne "Selector" -or
     "DIRECT" -in $proxies.PROXY.all -or "DIRECT" -in $proxies.GLOBAL.all -or
-    ($proxies.PROXY.all | Where-Object { $proxies.$_.type -in @("Selector", "Fallback") })) {
+    ($proxies.PROXY.all | Where-Object { $proxies.$_.type -eq "Selector" })) {
     throw "Unexpected proxy selector layout. Reapply the active profile."
 }
 if ($expected.mode -eq "daily") {
     if (!$core.'geo-auto-update' -or $core.'geo-update-interval' -ne 24) {
         throw "Daily Geo updates are not active."
+    }
+    if (@($proxies.PROXY.all).Count -gt 1) {
+        foreach ($kind in @("Fallback", "URLTest")) {
+            $names = @($proxies.PROXY.all | Where-Object { $proxies.$_.type -eq $kind })
+            if ($names.Count -ne 1 -or "DIRECT" -in $proxies.($names[0]).all) {
+                throw "Missing or unsafe automatic group: $kind"
+            }
+        }
     }
     if ($proxies.PROXY.now -eq "REJECT") { Write-Warning "PROXY currently rejects traffic." }
     if ($proxies.($proxies.PROXY.now).type -eq "URLTest") { Write-Warning "Automatic node selection is active." }

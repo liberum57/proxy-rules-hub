@@ -1,6 +1,10 @@
 """Optional real-core tests. Use only synthetic nodes, local geodata and loopback."""
 from contextlib import contextmanager
 import json
+import http.client
+import http.server
+import threading
+import urllib.parse
 import os
 from pathlib import Path
 import shutil
@@ -147,6 +151,72 @@ class RealCoreTests(unittest.TestCase):
     def send_socks_connect(self, conn, address, target_port):
         conn.sendall(bytes([5, 1, 0]) + address + target_port.to_bytes(2, "big"))
 
+    def test_preferred_node_failure_and_recovery(self):
+        # The fake HTTP proxies answer the probe themselves and never forward it.
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_CONNECT(self):
+                self.connection.settimeout(2)
+                if self.server.offline.is_set():
+                    self.send_error(503)
+                    return
+                self.send_response(200, "Connection established")
+                self.end_headers()
+                self.handle_one_request()
+
+            def do_GET(self):
+                self.send_response(503 if self.server.offline.is_set() else 204)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+            do_HEAD = do_GET
+
+        def local_proxy():
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            server.offline = threading.Event()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            return server
+
+        first, second = local_proxy(), local_proxy()
+        nodes = [dict(HOST, port=server.server_port, name=name)
+                 for server, name in [(first, "first"), (second, "second")]]
+        out, = generate([{"proxies": nodes}])
+        groups = out["proxy-groups"]
+        for group in groups:
+            if group["type"] in ("url-test", "fallback"):
+                group.update(url="http://127.0.0.1:9/generate_204", interval=1, lazy=False, timeout=800)
+        with bind() as api:
+            ctl = api.getsockname()[1]
+        opts = {"external-controller": f"127.0.0.1:{ctl}", "proxy-groups": groups}
+        path = "/proxies/" + urllib.parse.quote("故障转移")
+        def wait_for(expected):
+            end = time.monotonic() + 9
+            last = None
+            while time.monotonic() < end:
+                c = http.client.HTTPConnection("127.0.0.1", ctl, timeout=1)
+                try:
+                    c.request("GET", path)
+                    last = json.load(c.getresponse())["now"]
+                    if last == expected:
+                        return
+                finally:
+                    c.close()
+                time.sleep(.15)
+            self.fail(f"Expected {expected}, got {last}")
+
+        with tempfile.TemporaryDirectory() as td:
+            with self.run_loopback_core(td, rules=out["rules"][-2:], proxies=nodes, **opts):
+                wait_for("first")
+                first.offline.set()
+                wait_for("second")
+                first.offline.clear()
+                wait_for("first")
+
     def test_unsupported_udp_fails_closed(self):
         generated, = generate([{"proxies": [HOST]}])
         tail = generated["rules"][-2:]
@@ -277,6 +347,31 @@ class RealCoreTests(unittest.TestCase):
                         self.assertEqual((header[1] & 15, header[3]), (rcode, answers))
                         if answers:
                             self.assertEqual(response[-4:-2], bytes([198, 18]))
+
+    @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
+    def test_remote_dns_failure_never_retries_domestic_or_system(self):
+        dns = generate([{"proxies": [HOST]}])[0]["dns"]
+        self.assertNotIn("fallback", dns)
+        self.assertEqual(dns["proxy-server-nameserver"], build.CN_DOH)
+        with tempfile.TemporaryDirectory() as td, bind(True) as client, bind(True) as sentinel:
+            shutil.copyfile(DATA / "geosite.dat", Path(td) / "geosite.dat")
+            with bind(True) as holder:
+                addr = holder.getsockname()
+            domestic = [f"udp://127.0.0.1:{sentinel.getsockname()[1]}"]
+            for key, values in dns["nameserver-policy"].items():
+                self.assertIn(values, [build.REMOTE_DOH, build.CN_DOH, ["system"]])
+                dns["nameserver-policy"][key] = ["rcode://refused"] if values == build.REMOTE_DOH else domestic
+            dns.update({"listen": f"127.0.0.1:{addr[1]}", "default-nameserver": ["127.0.0.1"],
+                        "nameserver": ["rcode://refused"], "proxy-server-nameserver": domestic,
+                        "direct-nameserver": domestic})
+            with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
+                for host in ("api.openai.com", "github.com", "unknown.route-audit-sample.com"):
+                    name = b"".join(bytes([len(label)]) + label.encode() for label in host.split("."))
+                    client.sendto(struct.pack("!6H", 1, 256, 1, 0, 0, 0) + name + b"\0\0\x10\0\x01", addr)
+                    self.assertEqual(client.recv(2048)[3] & 15, 5, host)
+                sentinel.settimeout(.35)
+                with self.assertRaises(socket.timeout):
+                    sentinel.recv(2048)
 
     def test_geoip_matches_literal_without_resolving_unknown_domain(self):
         generated, = generate([{"proxies": [HOST]}])
