@@ -60,47 +60,52 @@ class ScriptPrivacyTests(unittest.TestCase):
             self.assertEqual(out["dns"]["nameserver"], ["rcode://success"])
             self.assertFalse(out["dns"]["nameserver-policy"])
             self.assertEqual(groups(out)["PROXY"]["proxies"], ["REJECT"])
-            self.assertEqual(groups(out)["AI 专用"]["proxies"], ["REJECT"])
+            self.assertEqual(set(groups(out)), {"PROXY", "GLOBAL"})
             self.assertTrue(out["tun"]["enable"])
 
-    def test_node_isolation_and_provider_filters(self):
+    def test_shared_selector_and_provider_filters(self):
+        remote = {"proxy-providers": {"sub": {"type": "http", "url": "https://example.invalid"}}}
         good = dict(HOST, name="US CN2")
-        provider = {"proxy-providers": {"sub": {"type": "http", "url": "https://example.invalid"}}}
-        single, mixed, denied, remote, both = generate([
+        single, mixed, provider, both = generate([
             {"proxies": [HOST]}, {"proxies": [HOST, good, BLOCKED, dict(HOST, type="direct", name="ad")]},
-            {"proxies": [BLOCKED]}, provider, dict(provider, proxies=[HOST, BLOCKED])])
-        for out, expected in [(single, ["SG-01"]), (mixed, ["SG-01", "US CN2"]),
-                              (denied, ["REJECT"]), (remote, []), (both, ["SG-01"])]:
+            remote, dict(remote, proxies=[HOST, BLOCKED])])
+        for out, names in [(single, ["SG-01"]), (mixed, ["SG-01", "US CN2", "hk-01"]),
+                           (provider, []), (both, ["SG-01", "hk-01"])]:
             g = groups(out)
-            self.assertEqual(g["AI 专用"].get("proxies", []), expected)
+            auto = ["最低延迟"] if out is not single else []
+            self.assertEqual(list(g), ["PROXY", *auto, "GLOBAL"])
+            self.assertEqual(g["PROXY"]["proxies"], names + auto)
             self.assertEqual(g["GLOBAL"]["proxies"][0], "PROXY")
+            if auto:
+                self.assertEqual(g[auto[0]]["type"], "url-test")
+                self.assertEqual(g[auto[0]].get("proxies", []), names)
             for group in g.values():
                 self.assertEqual(group["empty-fallback"], "REJECT")
                 self.assertNotIn("DIRECT", group.get("proxies", []))
                 self.assertNotIn("ad", group.get("proxies", []))
-            if out in (remote, both):
-                self.assertEqual(g["AI 专用"]["use"], ["sub"])
-                self.assertIn("hong", g["AI 专用"]["exclude-filter"])
-                self.assertIn("Direct", g["AI 专用"]["exclude-type"])
-            self.assertIn("GEOSITE,category-ai-!cn,AI 专用", out["rules"])
-            self.assertIn("DOMAIN-SUFFIX,openai.com,AI 专用", out["rules"])
-            for url in out["dns"]["nameserver-policy"]["geosite:category-ai-!cn"]:
-                self.assertTrue(url.endswith("#AI 专用"))
+                if out in (provider, both):
+                    self.assertEqual(group["use"], ["sub"])
+                    self.assertIn("Direct", group["exclude-type"])
+            self.assertIn("GEOSITE,category-ai-!cn,PROXY", out["rules"])
+            for domain in build.AI_SUFFIXES:
+                self.assertIn(f"DOMAIN-SUFFIX,{domain},PROXY", out["rules"])
+                self.assertEqual(out["dns"]["nameserver-policy"]["+." + domain], build.REMOTE_DOH)
+            self.assertEqual(out["dns"]["nameserver-policy"]["geosite:category-ai-!cn"], build.REMOTE_DOH)
 
     def test_lowercase_and_inline_provider(self):
         incoming = {"proxy-providers": {"local": {"type": "inline", "payload": [
             HOST, BLOCKED, dict(HOST, name="DIRECT", type="direct"), dict(HOST, name="expire soon")]}}}
-        inline, rejected = generate([incoming, {"proxies": [dict(HOST, name="ru-01"), dict(HOST, name="mo-02")]}])
+        inline, multi = generate([incoming, {"proxies": [dict(HOST, name="ru-01"), dict(HOST, name="mo-02")]}])
         self.assertEqual(inline["proxy-providers"]["local"]["payload"], [HOST, BLOCKED])
-        self.assertEqual(groups(inline)["AI 专用"]["use"], ["local"])
-        self.assertEqual(groups(rejected)["AI 专用"]["proxies"], ["REJECT"])
+        self.assertEqual(groups(inline)["PROXY"]["use"], ["local"])
+        self.assertEqual(groups(multi)["PROXY"]["proxies"], ["ru-01", "mo-02", "最低延迟"])
 
     def test_duplicate_nodes_keep_existing_labels_and_numerical_suffixes(self):
         nodes = [HOST, dict(HOST, port=10), dict(HOST, name="SG-01 [2]"), dict(HOST, port=11)]
         static, inline = generate([{"proxies": nodes}, {"proxy-providers": {
             "sub": {"type": "inline", "payload": nodes}}}])
         expected = ["SG-01", "SG-01 [3]", "SG-01 [2]", "SG-01 [4]"]
-        self.assertEqual(groups(static)["AI 专用"]["proxies"], expected)
+        self.assertEqual(groups(static)["PROXY"]["proxies"], expected + ["最低延迟"])
         self.assertEqual([p["name"] for p in inline["proxy-providers"]["sub"]["payload"]], expected)
         self.assertEqual([p["port"] for p in static["proxies"]], [9, 10, 9, 11])
 
@@ -138,16 +143,14 @@ class ScriptPrivacyTests(unittest.TestCase):
         yaml = (ROOT / "dist/mihomo" / "override.yaml").read_text("utf8")
         yaml_rules = [line.strip()[2:] for line in yaml.split("\nrules:\n")[1].splitlines() if line.startswith("  - ")]
         self.assertEqual(yaml_rules, out["rules"])
-        self.assertIn("  - name: AI 专用", yaml)
-        self.assertIn("    empty-fallback: REJECT", yaml)
-        self.assertIn("    exclude-filter:", yaml)
-        self.assertIn("    include-all: true", yaml)
+        self.assertNotIn("proxy-groups:", yaml)
+        self.assertNotIn("AI 专用", yaml)
         rules = out["rules"]
         self.assertEqual(rules[0], "DST-PORT,853,REJECT")
         self.assertEqual(rules[-2:], ["MATCH,PROXY", "MATCH,REJECT"])
         for i, rule in enumerate(rules):
             match, target = rule.rsplit(",", 1)
-            if target in ("AI 专用", "PROXY"):
+            if target == "PROXY":
                 self.assertEqual(rules[i + 1], match + ",REJECT")
         self.assertLess(rules.index("GEOSITE,category-ai-!cn,REJECT"), rules.index("GEOSITE,cn,DIRECT"))
         self.assertLess(rules.index("GEOSITE,cn,DIRECT"), rules.index("GEOIP,private,DIRECT,no-resolve"))

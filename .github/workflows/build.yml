@@ -88,6 +88,21 @@ jobs:
             echo "REQUIRE_MIHOMO_TESTS=1"
           } >> "$GITHUB_ENV"
 
+      - name: Prepare pinned sing-box and Xray for configuration validation
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --max-time 90 https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-amd64.tar.gz -o sb.tar.gz
+          echo "24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33  sb.tar.gz" | sha256sum -c -
+          tar -xzf sb.tar.gz --strip-components=1 sing-box-1.14.9-linux-amd64/sing-box
+          curl -fsSL --retry 3 --max-time 90 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o xr.zip
+          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xr.zip" | sha256sum -c -
+          unzip -q xr.zip xray
+          chmod +x sing-box xray
+          echo "SING_BOX_BIN=$PWD/sing-box" >> "$GITHUB_ENV"
+          echo "XRAY_BIN=$PWD/xray" >> "$GITHUB_ENV"
+
       - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Suite
         run: |
           python3 -m json.tool dist/v2rayn/routing.json > /dev/null

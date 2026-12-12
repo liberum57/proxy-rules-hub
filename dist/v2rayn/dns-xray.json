@@ -3,18 +3,6 @@
   "disableFallbackIfMatch": false,
   "servers": [
     {
-      "address": "localhost",
-      "domains": [
-        "geosite:private",
-        "domain:captive.apple.com",
-        "domain:connectivitycheck.platform.hicloud.com",
-        "domain:msftconnecttest.com",
-        "domain:msftncsi.com"
-      ],
-      "skipFallback": true,
-      "finalQuery": true
-    },
-    {
       "address": "https://1.1.1.1/dns-query",
       "domains": [
         "domain:ms",
@@ -25,10 +13,7 @@
         "domain:accounts.google.com",
         "domain:oauth2.googleapis.com",
         "domain:github.com",
-        "domain:raw.githubusercontent.com",
-        "geosite:category-ai-!cn",
-        "geosite:gfw",
-        "geosite:geolocation-!cn"
+        "domain:raw.githubusercontent.com"
       ],
       "skipFallback": true
     },
@@ -43,8 +28,127 @@
         "domain:accounts.google.com",
         "domain:oauth2.googleapis.com",
         "domain:github.com",
-        "domain:raw.githubusercontent.com",
-        "geosite:category-ai-!cn",
+        "domain:raw.githubusercontent.com"
+      ],
+      "skipFallback": true,
+      "finalQuery": true
+    },
+    {
+      "address": "localhost",
+      "domains": [
+        "domain:captive.apple.com",
+        "domain:connectivitycheck.platform.hicloud.com",
+        "domain:msftconnecttest.com",
+        "domain:msftncsi.com",
+        "geosite:private"
+      ],
+      "skipFallback": true,
+      "finalQuery": true
+    },
+    {
+      "address": "https+local://223.5.5.5/dns-query",
+      "domains": [
+        "domain:nexusedgeio.com",
+        "domain:bytevcloudapi.com",
+        "domain:bytevcloudvod.com",
+        "domain:byteicdn.com"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "https+local://1.12.12.12/dns-query",
+      "domains": [
+        "domain:nexusedgeio.com",
+        "domain:bytevcloudapi.com",
+        "domain:bytevcloudvod.com",
+        "domain:byteicdn.com"
+      ],
+      "skipFallback": true,
+      "finalQuery": true
+    },
+    {
+      "address": "https://1.1.1.1/dns-query",
+      "domains": [
+        "domain:openai.com",
+        "domain:chatgpt.com",
+        "domain:oaistatic.com",
+        "domain:oaiusercontent.com",
+        "domain:claude.ai",
+        "domain:claude.com",
+        "domain:anthropic.com",
+        "domain:claudeusercontent.com",
+        "domain:gemini.google.com",
+        "domain:generativelanguage.googleapis.com",
+        "domain:aistudio.google.com",
+        "domain:antigravity.google",
+        "domain:daily-cloudcode-pa.googleapis.com",
+        "domain:antigravity.googleapis.com",
+        "domain:cloudcode-pa.googleapis.com",
+        "domain:githubcopilot.com",
+        "domain:chatgpt.livekit.cloud",
+        "domain:copilot.microsoft.com",
+        "domain:notebooklm.google.com",
+        "geosite:category-ai-!cn"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "https://8.8.8.8/dns-query",
+      "domains": [
+        "domain:openai.com",
+        "domain:chatgpt.com",
+        "domain:oaistatic.com",
+        "domain:oaiusercontent.com",
+        "domain:claude.ai",
+        "domain:claude.com",
+        "domain:anthropic.com",
+        "domain:claudeusercontent.com",
+        "domain:gemini.google.com",
+        "domain:generativelanguage.googleapis.com",
+        "domain:aistudio.google.com",
+        "domain:antigravity.google",
+        "domain:daily-cloudcode-pa.googleapis.com",
+        "domain:antigravity.googleapis.com",
+        "domain:cloudcode-pa.googleapis.com",
+        "domain:githubcopilot.com",
+        "domain:chatgpt.livekit.cloud",
+        "domain:copilot.microsoft.com",
+        "domain:notebooklm.google.com",
+        "geosite:category-ai-!cn"
+      ],
+      "skipFallback": true,
+      "finalQuery": true
+    },
+    {
+      "address": "https+local://223.5.5.5/dns-query",
+      "domains": [
+        "geosite:category-games@cn",
+        "geosite:microsoft@cn",
+        "geosite:apple@cn"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "https+local://1.12.12.12/dns-query",
+      "domains": [
+        "geosite:category-games@cn",
+        "geosite:microsoft@cn",
+        "geosite:apple@cn"
+      ],
+      "skipFallback": true,
+      "finalQuery": true
+    },
+    {
+      "address": "https://1.1.1.1/dns-query",
+      "domains": [
+        "geosite:gfw",
+        "geosite:geolocation-!cn"
+      ],
+      "skipFallback": true
+    },
+    {
+      "address": "https://8.8.8.8/dns-query",
+      "domains": [
         "geosite:gfw",
         "geosite:geolocation-!cn"
       ],
@@ -54,49 +158,22 @@
     {
       "address": "https+local://223.5.5.5/dns-query",
       "domains": [
-        "geosite:category-games@cn",
-        "geosite:microsoft@cn",
-        "geosite:apple@cn",
-        "domain:nexusedgeio.com",
-        "domain:bytevcloudapi.com",
-        "domain:bytevcloudvod.com",
-        "domain:byteicdn.com"
-      ],
-      "skipFallback": true
-    },
-    {
-      "address": "https+local://1.12.12.12/dns-query",
-      "domains": [
-        "geosite:category-games@cn",
-        "geosite:microsoft@cn",
-        "geosite:apple@cn",
-        "domain:nexusedgeio.com",
-        "domain:bytevcloudapi.com",
-        "domain:bytevcloudvod.com",
-        "domain:byteicdn.com"
+        "geosite:cn"
       ],
       "skipFallback": true,
-      "finalQuery": true
-    },
-    {
-      "address": "https+local://223.5.5.5/dns-query",
-      "domains": [
-        "geosite:cn"
-      ],
       "expectedIPs": [
         "geoip:cn"
-      ],
-      "skipFallback": true
+      ]
     },
     {
       "address": "https+local://1.12.12.12/dns-query",
       "domains": [
         "geosite:cn"
       ],
+      "skipFallback": true,
       "expectedIPs": [
         "geoip:cn"
-      ],
-      "skipFallback": true
+      ]
     },
     "https://1.1.1.1/dns-query",
     "https://8.8.8.8/dns-query"

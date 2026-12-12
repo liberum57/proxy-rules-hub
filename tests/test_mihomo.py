@@ -192,14 +192,14 @@ class RealCoreTests(unittest.TestCase):
         cfg = build.parse_custom_yaml(build.CUSTOM_YAML)
         cfg["reject_domains"].append("router.lan")
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-        cases = [(host, label) for category, label in (("domestic", "DOMESTIC"), ("overseas", "OVERSEAS"), ("ai", "AI"))
+        cases = [(host, label) for category, label in (("domestic", "DOMESTIC"), ("overseas", "OVERSEAS"), ("ai", "OVERSEAS"))
                  for host in services[category]]
         cases.extend([("steamusercontent.com", "OVERSEAS"), ("router.lan", "REJECT"), ("printer.lan", "DOMESTIC"),
                       ("unlisted-host.route-audit-sample.com", "OVERSEAS")])
         # Every label terminates in REJECT. Observe the full decision with the
         # actual Geo databases, without sending application traffic outside.
-        labels = {"PROXY": "OVERSEAS", build.AI_GROUP: "AI", "DIRECT": "DOMESTIC"}
-        rules = [",".join(labels.get(p, p) for p in r.split(",")) for r in build.mihomo_rules(cfg, build.AI_GROUP)]
+        labels = {"PROXY": "OVERSEAS", "DIRECT": "DOMESTIC"}
+        rules = [",".join(labels.get(p, p) for p in r.split(",")) for r in build.mihomo_rules(cfg)]
         groups = [{"name": n, "type": "select", "proxies": ["REJECT"]} for n in labels.values()]
         with tempfile.TemporaryDirectory() as td:
             for name in ("geosite.dat", "geoip.dat"):
@@ -225,8 +225,7 @@ class RealCoreTests(unittest.TestCase):
         services["overseas"].append("unlisted-host.route-audit-sample.com")
         # Distinct local response codes identify the chosen resolver. TXT avoids
         # Fake-IP synthesis, so a policy misclassification is visible.
-        markers = {tuple(build.CN_DOH): "success", tuple(build.REMOTE_DOH): "name_error",
-                   tuple(url.replace("#PROXY", "#" + build.AI_GROUP) for url in build.REMOTE_DOH): "refused"}
+        markers = {tuple(build.CN_DOH): "success", tuple(build.REMOTE_DOH): "name_error"}
         for key, servers in dns["nameserver-policy"].items():
             dns["nameserver-policy"][key] = ["rcode://" + markers.get(tuple(servers), "format_error")]
         for key in ("nameserver", "proxy-server-nameserver", "direct-nameserver"):
@@ -237,7 +236,7 @@ class RealCoreTests(unittest.TestCase):
                 addr = holder.getsockname()
             dns.update({"listen": f"{addr[0]}:{addr[1]}", "default-nameserver": ["127.0.0.1"]})
             with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
-                for category, code in (("domestic", 0), ("overseas", 3), ("ai", 5)):
+                for category, code in (("domestic", 0), ("overseas", 3), ("ai", 3)):
                     for domain in services[category]:
                         with self.subTest(domain=domain):
                             name = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
@@ -251,7 +250,7 @@ class RealCoreTests(unittest.TestCase):
         dns = generate([{"proxies": [HOST]}])[0]["dns"]
         # Keep the generated order and substitute local RCODE responses for
         # external resolvers. The blocked policy itself remains unchanged.
-        policy = build.dns_policies(cfg, build.AI_GROUP)
+        policy = build.dns_policies(cfg)
         other = ["rcode://name_error"]
         policy = {k: v if v == ["rcode://success"] else other for k, v in policy.items()}
         with tempfile.TemporaryDirectory() as td, bind(True) as client:

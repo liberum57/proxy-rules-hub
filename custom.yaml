@@ -5,10 +5,10 @@
 #   - dist/clash-verge/Script.js         (Clash Verge Rev / Mihomo Party / FlClash)
 #   - dist/mihomo/override.yaml          (OpenClash Meta / CMFA / 任意 Mihomo 内核)
 #   - dist/v2rayn/routing.json           (v2rayN / v2rayNG 路由)
-#   - dist/v2rayn/dns-xray.json          (v2rayN Xray 0 泄露 DNS)
-#   - dist/v2rayn/dns-singbox.json       (v2rayN sing-box 0 泄露 DNS)
-#   - dist/sing-box/route.json           (sing-box 1.12+ 完整 0 泄露 dns + route)
-#   - dist/shadowrocket/rules.conf       (Shadowrocket iOS 0 泄露完整配置)
+#   - dist/v2rayn/dns-xray.json          (v2rayN Xray DNS)
+#   - dist/v2rayn/dns-singbox.json       (v2rayN sing-box DNS)
+#   - dist/sing-box/route.json           (sing-box 1.12+ 完整 dns + route)
+#   - dist/shadowrocket/rules.conf       (Shadowrocket iOS 完整配置)
 #   - dist/surge/rules-snippet.conf      (Surge [Rule] 规则段)
 #   - dist/loon/rules-snippet.conf       (Loon [Rule] + [Remote Rule] 规则段)
 #
@@ -34,7 +34,7 @@ proxy_domains:
   - guzzoni.apple.com
   - configuration.ls.apple.com
   - webpubsub.azure.com
-  # 海外账号登录、API 与源码下载，固定到普通代理，不覆盖整个 Google CDN。
+  # 海外账号登录、API 与源码下载，固定到统一代理，不覆盖整个 Google CDN。
   - accounts.google.com
   - oauth2.googleapis.com
   - github.com

@@ -1,21 +1,10 @@
 [
   {
     "type": "field",
-    "outboundTag": "direct",
-    "domain": [
-      "geosite:private"
-    ],
+    "port": "853",
+    "outboundTag": "block",
     "enabled": true,
-    "remarks": "1. 局域网与私有域名直连"
-  },
-  {
-    "type": "field",
-    "outboundTag": "direct",
-    "ip": [
-      "geoip:private"
-    ],
-    "enabled": true,
-    "remarks": "2. 局域网与私有 IP 直连"
+    "remarks": "阻止外部 DoT / DoQ"
   },
   {
     "type": "field",
@@ -54,6 +43,73 @@
     "type": "field",
     "outboundTag": "direct",
     "domain": [
+      "geosite:private"
+    ],
+    "enabled": true,
+    "remarks": "局域网与私有域名直连"
+  },
+  {
+    "type": "field",
+    "network": "udp",
+    "port": "443",
+    "domain": [
+      "domain:openai.com",
+      "domain:chatgpt.com",
+      "domain:oaistatic.com",
+      "domain:oaiusercontent.com",
+      "domain:claude.ai",
+      "domain:claude.com",
+      "domain:anthropic.com",
+      "domain:claudeusercontent.com",
+      "domain:gemini.google.com",
+      "domain:generativelanguage.googleapis.com",
+      "domain:aistudio.google.com",
+      "domain:antigravity.google",
+      "domain:daily-cloudcode-pa.googleapis.com",
+      "domain:antigravity.googleapis.com",
+      "domain:cloudcode-pa.googleapis.com",
+      "domain:githubcopilot.com",
+      "domain:chatgpt.livekit.cloud",
+      "domain:copilot.microsoft.com",
+      "domain:notebooklm.google.com",
+      "geosite:category-ai-!cn"
+    ],
+    "outboundTag": "block",
+    "enabled": true,
+    "remarks": "海外 AI UDP 443"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "domain:openai.com",
+      "domain:chatgpt.com",
+      "domain:oaistatic.com",
+      "domain:oaiusercontent.com",
+      "domain:claude.ai",
+      "domain:claude.com",
+      "domain:anthropic.com",
+      "domain:claudeusercontent.com",
+      "domain:gemini.google.com",
+      "domain:generativelanguage.googleapis.com",
+      "domain:aistudio.google.com",
+      "domain:antigravity.google",
+      "domain:daily-cloudcode-pa.googleapis.com",
+      "domain:antigravity.googleapis.com",
+      "domain:cloudcode-pa.googleapis.com",
+      "domain:githubcopilot.com",
+      "domain:chatgpt.livekit.cloud",
+      "domain:copilot.microsoft.com",
+      "domain:notebooklm.google.com",
+      "geosite:category-ai-!cn"
+    ],
+    "outboundTag": "proxy",
+    "enabled": true,
+    "remarks": "海外 AI 与其他海外服务使用同一出口"
+  },
+  {
+    "type": "field",
+    "outboundTag": "direct",
+    "domain": [
       "geosite:category-games@cn",
       "geosite:microsoft@cn",
       "geosite:apple@cn"
@@ -67,7 +123,6 @@
     "network": "udp",
     "port": "443",
     "domain": [
-      "geosite:category-ai-!cn",
       "geosite:gfw",
       "geosite:geolocation-!cn"
     ],
@@ -78,12 +133,11 @@
     "type": "field",
     "outboundTag": "proxy",
     "domain": [
-      "geosite:category-ai-!cn",
       "geosite:gfw",
       "geosite:geolocation-!cn"
     ],
     "enabled": true,
-    "remarks": "5. 海外 AI / GFW / 非中国域名优先走代理（位于 cn 之前）"
+    "remarks": "5. GFW / 非中国域名优先走代理（位于 cn 之前）"
   },
   {
     "type": "field",
@@ -98,9 +152,10 @@
     "type": "field",
     "outboundTag": "direct",
     "ip": [
+      "geoip:private",
       "geoip:cn"
     ],
     "enabled": true,
-    "remarks": "7. 国内 IP 直连（未命中域名默认走 proxy，绝不加 port 0-65535 避免废掉 geoip:cn）"
+    "remarks": "私网与国内 IP 直连"
   }
 ]

@@ -28,21 +28,6 @@
       "rcode": "NOERROR"
     },
     {
-      "rule_set": [
-        "geosite-private"
-      ],
-      "server": "dns-local"
-    },
-    {
-      "domain_suffix": [
-        "captive.apple.com",
-        "connectivitycheck.platform.hicloud.com",
-        "msftconnecttest.com",
-        "msftncsi.com"
-      ],
-      "server": "dns-local"
-    },
-    {
       "domain_suffix": [
         "ms",
         "steamusercontent.com",
@@ -58,12 +43,57 @@
     },
     {
       "domain_suffix": [
+        "captive.apple.com",
+        "connectivitycheck.platform.hicloud.com",
+        "msftconnecttest.com",
+        "msftncsi.com"
+      ],
+      "server": "dns-local"
+    },
+    {
+      "domain_suffix": [
         "nexusedgeio.com",
         "bytevcloudapi.com",
         "bytevcloudvod.com",
         "byteicdn.com"
       ],
       "server": "dns-direct"
+    },
+    {
+      "rule_set": [
+        "geosite-private"
+      ],
+      "server": "dns-local"
+    },
+    {
+      "domain_suffix": [
+        "openai.com",
+        "chatgpt.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "claude.ai",
+        "claude.com",
+        "anthropic.com",
+        "claudeusercontent.com",
+        "gemini.google.com",
+        "generativelanguage.googleapis.com",
+        "aistudio.google.com",
+        "antigravity.google",
+        "daily-cloudcode-pa.googleapis.com",
+        "antigravity.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "githubcopilot.com",
+        "chatgpt.livekit.cloud",
+        "copilot.microsoft.com",
+        "notebooklm.google.com"
+      ],
+      "server": "dns-remote"
+    },
+    {
+      "rule_set": [
+        "geosite-category-ai-!cn"
+      ],
+      "server": "dns-remote"
     },
     {
       "rule_set": [
@@ -75,7 +105,6 @@
     },
     {
       "rule_set": [
-        "geosite-category-ai-!cn",
         "geosite-gfw",
         "geosite-geolocation-!cn"
       ],

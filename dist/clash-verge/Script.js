@@ -1,37 +1,20 @@
 // Clash Verge Rev / Mihomo Party / FlClash · 日常分流
-// rules-version: 38bc93734c33
+// rules-version: 0701af8750bd
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
-// OpenAI / Claude / Gemini / Meta Muse 等主流 AI 封锁地区（港澳俄中白俄伊朗朝鲜）
-// 1) 易与英文单词混淆的 LED 和 BY 仅匹配大写；SHA 排除 SHA256/SHA512；移除 CAN 防止误杀加拿大节点
-const AI_BLOCKED_STRICT_PATTERN =
-  "香港|澳门|俄罗斯|中国|回国|北京|上海|深圳|广州|成都|白俄|伊朗|朝鲜|🇭🇰|🇲🇴|🇷🇺|🇨🇳|🇧🇾|🇮🇷|🇰🇵|(?:^|[^A-Za-z])(?:LED|BY)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])SHA(?:[^A-Za-z0-9]|0[0-9]|$)";
-// 2) 无英文歧义的英文地名、机场三字码、运营商码与 CN（排除 CN2 优质线路）不区分大小写，防止 hk-01 / hkg-01 / cn-01 等小写节点漏网
-const AI_BLOCKED_EN_PATTERN =
-  "hong\\s*kong|macau|macao|russia|moscow|beijing|shanghai|shenzhen|guangzhou|china|belarus|iran|north\\s*korea|(?:^|[^A-Za-z])(?:ru|mo|ir|kp|hk|hkg|hkt|hkbn|mfm|mow|svo|pek|pkx|pvg|szx|ctu)(?:[^A-Za-z]|$)|(?:^|[^A-Za-z])cn(?:[^A-Za-z2]|$)";
-const AI_BLOCKED_REGION_STRICT = new RegExp(AI_BLOCKED_STRICT_PATTERN);
-const AI_BLOCKED_REGION_EN = new RegExp(AI_BLOCKED_EN_PATTERN, "i");
-
-// 给 proxy-providers 策略组使用的 Mihomo Go RE2 exclude-filter（严格大写段用 (?-i:...)，防误杀 "by"/"led" 等小写词）
 const PROVIDER_INFO_EXCLUDE = "(?i:" + INFO_NODE_PATTERN + ")";
-const PROVIDER_AI_EXCLUDE =
-  "(?i:" + INFO_NODE_PATTERN + "|" + AI_BLOCKED_EN_PATTERN + ")|(?-i:" + AI_BLOCKED_STRICT_PATTERN + ")";
 const PROVIDER_EXCLUDE_TYPE = "Direct|Reject|RejectDrop|Compatible|Pass|PassRule|Rematch";
 const CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://1.12.12.12/dns-query#DIRECT"];
 const OVERSEAS_DOH = ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-query#PROXY"];
 
 const TEST_URL = "https://www.gstatic.com/generate_204";
 
-function isAiBlockedRegion(name) {
-  return AI_BLOCKED_REGION_STRICT.test(name) || AI_BLOCKED_REGION_EN.test(name);
-}
-
 function validNode(p) {
   if (!p || typeof p.name !== "string" || !p.name.trim() || INFO_NODE_REGEX.test(p.name)) return false;
-  if (/^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|GLOBAL|PROXY|AI 专用|故障转移|最低延迟)$/i.test(p.name.trim())) return false;
+  if (/^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|GLOBAL|PROXY|最低延迟)$/i.test(p.name.trim())) return false;
   const type = typeof p.type === "string" ? p.type.trim() : "";
   return !!type && !/^(direct|reject|reject-drop|compatible|pass|pass-rule|rematch)$/i.test(type);
 }
@@ -97,19 +80,9 @@ function main(config, profileName) {
   const hasProviders = providerNames.length > 0;
   const hasMultipleNodes = realProxyNames.length > 1 || hasProviders;
 
-  const aiSafeNames = realProxyNames.filter(function (n) {
-    return !isAiBlockedRegion(n);
-  });
-
-  // 主入口策略组：固定命名为 PROXY（与 DNS #PROXY 完全对齐，换任何节点永不失效；不含 DIRECT 防误触直连）
-  const mainGroupProxies = [];
-  if (hasMultipleNodes) {
-    mainGroupProxies.push("故障转移");
-    mainGroupProxies.push("最低延迟");
-  }
-  for (let i = 0; i < realProxyNames.length; i++) {
-    mainGroupProxies.push(realProxyNames[i]);
-  }
+  // 默认使用实际节点，保留手动选择。只有选择最低延迟才会自动切换。
+  const mainGroupProxies = realProxyNames.slice();
+  if (hasMultipleNodes) mainGroupProxies.push("最低延迟");
 
   const mainGroup = {
     name: "PROXY",
@@ -124,28 +97,7 @@ function main(config, profileName) {
   }
   proxyGroups.push(mainGroup);
 
-  // AI 始终使用独立选择器。没有合格节点时只允许 REJECT，不跟随普通故障转移。
-  const aiGroup = { name: "AI 专用", type: "select", "empty-fallback": "REJECT" };
-  if (aiSafeNames.length) aiGroup.proxies = aiSafeNames;
-  if (hasProviders) {
-    aiGroup.use = providerNames;
-    aiGroup["exclude-filter"] = PROVIDER_AI_EXCLUDE;
-    aiGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
-  } else if (!aiSafeNames.length) {
-    aiGroup.proxies = ["REJECT"];
-  }
-  proxyGroups.push(aiGroup);
-
-  // 多节点配置：自动生成故障转移 + 最低延迟测速（统一 empty-fallback: REJECT 防空载回落 COMPATIBLE/DIRECT）
   if (hasMultipleNodes) {
-    const fallbackGroup = {
-      name: "故障转移",
-      type: "fallback",
-      url: TEST_URL,
-      interval: 120,
-      lazy: true,
-      "empty-fallback": "REJECT",
-    };
     const urlTestGroup = {
       name: "最低延迟",
       type: "url-test",
@@ -156,18 +108,13 @@ function main(config, profileName) {
       "empty-fallback": "REJECT",
     };
     if (realProxyNames.length > 0) {
-      fallbackGroup.proxies = realProxyNames.slice();
       urlTestGroup.proxies = realProxyNames.slice();
     }
     if (hasProviders) {
-      fallbackGroup.use = providerNames;
-      fallbackGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
-      fallbackGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
       urlTestGroup.use = providerNames;
       urlTestGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
       urlTestGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
     }
-    proxyGroups.push(fallbackGroup);
     proxyGroups.push(urlTestGroup);
   }
 
@@ -317,60 +264,84 @@ function main(config, profileName) {
       "system"
     ],
     "+.openai.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.chatgpt.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.oaistatic.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.oaiusercontent.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.claude.ai": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.claude.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.anthropic.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.claudeusercontent.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.gemini.google.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.generativelanguage.googleapis.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.aistudio.google.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.antigravity.google": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "+.daily-cloudcode-pa.googleapis.com": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.antigravity.googleapis.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.cloudcode-pa.googleapis.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.githubcopilot.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.chatgpt.livekit.cloud": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.copilot.microsoft.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.notebooklm.google.com": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "geosite:category-ai-!cn": [
-      "https://1.1.1.1/dns-query#AI 专用",
-      "https://8.8.8.8/dns-query#AI 专用"
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
     ],
     "geosite:category-games@cn,microsoft@cn,apple@cn": [
       "https://223.5.5.5/dns-query#DIRECT",
@@ -425,6 +396,12 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,aistudio.google.com,fake-ip",
     "DOMAIN-SUFFIX,antigravity.google,fake-ip",
     "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,fake-ip",
+    "DOMAIN-SUFFIX,antigravity.googleapis.com,fake-ip",
+    "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,fake-ip",
+    "DOMAIN-SUFFIX,githubcopilot.com,fake-ip",
+    "DOMAIN-SUFFIX,chatgpt.livekit.cloud,fake-ip",
+    "DOMAIN-SUFFIX,copilot.microsoft.com,fake-ip",
+    "DOMAIN-SUFFIX,notebooklm.google.com,fake-ip",
     "GEOSITE,private,real-ip",
     "DOMAIN-SUFFIX,lan,real-ip",
     "DOMAIN-SUFFIX,local,real-ip",
@@ -517,33 +494,45 @@ function main(config, profileName) {
     "DOMAIN-SUFFIX,byteicdn.com,DIRECT",
     "GEOSITE,private,DIRECT",
     "AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT",
-    "DOMAIN-SUFFIX,openai.com,AI 专用",
+    "DOMAIN-SUFFIX,openai.com,PROXY",
     "DOMAIN-SUFFIX,openai.com,REJECT",
-    "DOMAIN-SUFFIX,chatgpt.com,AI 专用",
+    "DOMAIN-SUFFIX,chatgpt.com,PROXY",
     "DOMAIN-SUFFIX,chatgpt.com,REJECT",
-    "DOMAIN-SUFFIX,oaistatic.com,AI 专用",
+    "DOMAIN-SUFFIX,oaistatic.com,PROXY",
     "DOMAIN-SUFFIX,oaistatic.com,REJECT",
-    "DOMAIN-SUFFIX,oaiusercontent.com,AI 专用",
+    "DOMAIN-SUFFIX,oaiusercontent.com,PROXY",
     "DOMAIN-SUFFIX,oaiusercontent.com,REJECT",
-    "DOMAIN-SUFFIX,claude.ai,AI 专用",
+    "DOMAIN-SUFFIX,claude.ai,PROXY",
     "DOMAIN-SUFFIX,claude.ai,REJECT",
-    "DOMAIN-SUFFIX,claude.com,AI 专用",
+    "DOMAIN-SUFFIX,claude.com,PROXY",
     "DOMAIN-SUFFIX,claude.com,REJECT",
-    "DOMAIN-SUFFIX,anthropic.com,AI 专用",
+    "DOMAIN-SUFFIX,anthropic.com,PROXY",
     "DOMAIN-SUFFIX,anthropic.com,REJECT",
-    "DOMAIN-SUFFIX,claudeusercontent.com,AI 专用",
+    "DOMAIN-SUFFIX,claudeusercontent.com,PROXY",
     "DOMAIN-SUFFIX,claudeusercontent.com,REJECT",
-    "DOMAIN-SUFFIX,gemini.google.com,AI 专用",
+    "DOMAIN-SUFFIX,gemini.google.com,PROXY",
     "DOMAIN-SUFFIX,gemini.google.com,REJECT",
-    "DOMAIN-SUFFIX,generativelanguage.googleapis.com,AI 专用",
+    "DOMAIN-SUFFIX,generativelanguage.googleapis.com,PROXY",
     "DOMAIN-SUFFIX,generativelanguage.googleapis.com,REJECT",
-    "DOMAIN-SUFFIX,aistudio.google.com,AI 专用",
+    "DOMAIN-SUFFIX,aistudio.google.com,PROXY",
     "DOMAIN-SUFFIX,aistudio.google.com,REJECT",
-    "DOMAIN-SUFFIX,antigravity.google,AI 专用",
+    "DOMAIN-SUFFIX,antigravity.google,PROXY",
     "DOMAIN-SUFFIX,antigravity.google,REJECT",
-    "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,AI 专用",
+    "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,PROXY",
     "DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com,REJECT",
-    "GEOSITE,category-ai-!cn,AI 专用",
+    "DOMAIN-SUFFIX,antigravity.googleapis.com,PROXY",
+    "DOMAIN-SUFFIX,antigravity.googleapis.com,REJECT",
+    "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,PROXY",
+    "DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,REJECT",
+    "DOMAIN-SUFFIX,githubcopilot.com,PROXY",
+    "DOMAIN-SUFFIX,githubcopilot.com,REJECT",
+    "DOMAIN-SUFFIX,chatgpt.livekit.cloud,PROXY",
+    "DOMAIN-SUFFIX,chatgpt.livekit.cloud,REJECT",
+    "DOMAIN-SUFFIX,copilot.microsoft.com,PROXY",
+    "DOMAIN-SUFFIX,copilot.microsoft.com,REJECT",
+    "DOMAIN-SUFFIX,notebooklm.google.com,PROXY",
+    "DOMAIN-SUFFIX,notebooklm.google.com,REJECT",
+    "GEOSITE,category-ai-!cn,PROXY",
     "GEOSITE,category-ai-!cn,REJECT",
     "GEOSITE,category-games@cn,DIRECT",
     "GEOSITE,microsoft@cn,DIRECT",

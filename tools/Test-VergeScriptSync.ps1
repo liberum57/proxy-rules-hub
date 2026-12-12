@@ -70,6 +70,19 @@ if ($core.mode -ne "rule" -or !$core.tun.enable -or !$core.tun.'strict-route' -o
 foreach ($key in @("route-address","route-exclude-address","route-address-set","route-exclude-address-set","include-interface","exclude-interface")) {
     if ($core.tun.$key) { throw "Unexpected TUN routing override: $key." }
 }
+$proxies = (Read-CoreJson "/proxies").proxies
+if (!$proxies.PROXY -or $proxies.PROXY.type -ne "Selector" -or
+    "DIRECT" -in $proxies.PROXY.all -or "DIRECT" -in $proxies.GLOBAL.all -or
+    ($proxies.PROXY.all | Where-Object { $proxies.$_.type -in @("Selector", "Fallback") })) {
+    throw "Unexpected proxy selector layout. Reapply the active profile."
+}
+if ($expected.mode -eq "daily") {
+    if (!$core.'geo-auto-update' -or $core.'geo-update-interval' -ne 24) {
+        throw "Daily Geo updates are not active."
+    }
+    if ($proxies.PROXY.now -eq "REJECT") { Write-Warning "PROXY currently rejects traffic." }
+    if ($proxies.($proxies.PROXY.now).type -eq "URLTest") { Write-Warning "Automatic node selection is active." }
+}
 $activeRules = @((Read-CoreJson "/rules").rules)
 if ($activeRules.Count -ne $expectedRules.Count) { throw "The production core rule count differs." }
 for ($i = 0; $i -lt $activeRules.Count; $i++) {

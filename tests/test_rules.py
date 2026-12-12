@@ -160,12 +160,11 @@ class GeneratedDistRegressionTests(unittest.TestCase):
                     for tag in rs:
                         self.assertIn(tag, declared)
 
-        # Verify overseas raw IPv6 reject sits strictly after resolve(ipv4_only) and geoip-cn
         route_rules = sb["route"]["rules"]
-        idx_resolve = next(i for i, r in enumerate(route_rules) if r.get("action") == "resolve")
+        self.assertNotIn("resolve", [r.get("action") for r in route_rules])
+        self.assertIn({"port": 853, "action": "reject"}, route_rules)
         idx_geoip_cn = next(i for i, r in enumerate(route_rules) if r.get("rule_set") == ["geoip-cn"])
         idx_v6_reject = next(i for i, r in enumerate(route_rules) if r.get("ip_cidr") == ["::/0"] and r.get("action") == "reject")
-        self.assertLess(idx_resolve, idx_geoip_cn)
         self.assertLess(idx_geoip_cn, idx_v6_reject)
 
     def test_v2rayn_p0_gates(self) -> None:
@@ -183,20 +182,45 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertEqual(str_servers, ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"])
         for s in dict_servers:
             self.assertIs(s.get("skipFallback"), True)
-        # [0]=localhost(private+captive), [1..2]=overseas 1.1.1.1+8.8.8.8(final), [3..4]=@cn 223.5.5.5+1.12.12.12(final), [5..6]=cn 223.5.5.5+1.12.12.12(expectedIPs)
-        self.assertEqual(len(dict_servers), 7)
-        self.assertIs(dict_servers[0].get("finalQuery"), True)
-        self.assertFalse(dict_servers[1].get("finalQuery"))
-        self.assertIs(dict_servers[2].get("finalQuery"), True)
-        self.assertEqual(dict_servers[3].get("address"), "https+local://223.5.5.5/dns-query")
-        self.assertFalse(dict_servers[3].get("finalQuery"))
-        self.assertEqual(dict_servers[4].get("address"), "https+local://1.12.12.12/dns-query")
-        self.assertIs(dict_servers[4].get("finalQuery"), True)
-        for idx in (5, 6):
-            self.assertEqual(dict_servers[idx].get("expectedIPs"), ["geoip:cn"])
-            self.assertFalse(dict_servers[idx].get("finalQuery"))
+        self.assertEqual(v2r[0]["port"], "853")
+        self.assertEqual(v2r[0]["outboundTag"], "block")
+        def servers_for(domain):
+            return [s for s in dict_servers if domain in s["domains"]]
+        layers = ["domain:github.com", "geosite:private", "domain:byteicdn.com",
+                  "geosite:category-ai-!cn", "geosite:apple@cn", "geosite:geolocation-!cn", "geosite:cn"]
+        previous = -1
+        for key in layers:
+            pair = servers_for(key)
+            self.assertGreater(dict_servers.index(pair[0]), previous)
+            previous = dict_servers.index(pair[-1])
+            if key == "geosite:private":
+                self.assertEqual(pair[0]["address"], "localhost")
+                self.assertTrue(pair[0]["finalQuery"])
+                continue
+            local = key in ("domain:byteicdn.com", "geosite:apple@cn", "geosite:cn")
+            expected = ([u.replace("https:", "https+local:") for u in builder.BOOTSTRAP]
+                        if local else str_servers)
+            self.assertEqual([v["address"] for v in pair], expected)
+            self.assertFalse(pair[0].get("finalQuery"))
+            if key == "geosite:cn":
+                for server in pair:
+                    self.assertEqual(server["expectedIPs"], ["geoip:cn"])
+            else:
+                self.assertTrue(pair[1]["finalQuery"])
 
-    def test_clash_verge_and_mihomo_p0_gates_and_cn2_safety(self) -> None:
+    def test_shared_overseas_pins(self):
+        xray = json.loads(self._read("v2rayn/routing.json"))
+        sb = json.loads(self._read("sing-box/route.json"))
+        for domain in builder.AI_SUFFIXES:
+            self.assertTrue(any("domain:" + domain in r.get("domain", []) and r["outboundTag"] == "proxy"
+                                for r in xray))
+            self.assertTrue(any(domain in r.get("domain_suffix", []) and r.get("outbound") == "proxy"
+                                for r in sb["route"]["rules"]))
+            for path in ["shadowrocket/rules.conf", "surge/rules-snippet.conf", "loon/rules-snippet.conf"]:
+                txt = self._read(path)
+                self.assertLess(txt.index("DOMAIN-SUFFIX," + domain + ",PROXY"), txt.index("GEOIP,CN,"))
+
+    def test_clash_verge_and_mihomo_p0_gates(self) -> None:
         js = self._read("clash-verge/Script.js")
         yaml_txt = self._read("mihomo/override.yaml")
 
@@ -215,7 +239,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertNotIn("proxy-server-nameserver-policy", js)
         self.assertIn("exclude-filter", js)
         self.assertNotIn("ensureDirectTag", js)
-        self.assertIn("(?-i:", js)
+        self.assertNotIn("AI 专用", js)
+        self.assertNotIn("故障转移", js)
         self.assertIn('"direct-nameserver-follow-policy": true', js)
         self.assertIn("direct-nameserver-follow-policy: true", yaml_txt)
         # macOS TUN compatibility: must NOT hardcode non-utun device name or mtu: 1500
@@ -231,69 +256,6 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             self.assertFalse(rx_info.search(real_node), f"INFO_NODE_PATTERN false-blocked real node: {real_node}")
         for fake_node in ("剩余流量：100GB", "流量重置：10天", "套餐到期：2027-01-01", "Traffic Reset: 5d"):
             self.assertTrue(rx_info.search(fake_node), f"INFO_NODE_PATTERN missed info node: {fake_node}")
-
-        # Verify AI region regexes keep CN2 routes, Canada (CAN), SHA256 & lowercase "by" while blocking HK/MO/RU/CN/BY/IR/KP (including lowercase hk-01/cn-01 & PVG/PKX)
-        m_strict = re.search(r'const AI_BLOCKED_STRICT_PATTERN =\s*\n\s*"([^"]+)";', js)
-        m_en = re.search(r'const AI_BLOCKED_EN_PATTERN =\s*\n\s*"([^"]+)";', js)
-        self.assertIsNotNone(m_strict)
-        self.assertIsNotNone(m_en)
-        strict_pat = m_strict.group(1).replace("\\\\", "\\")
-        en_pat = m_en.group(1).replace("\\\\", "\\")
-        # Ensure Go RE2 compatibility (no lookahead/lookbehind)
-        for pat in (strict_pat, en_pat):
-            self.assertNotIn("(?!", pat)
-            self.assertNotIn("(?=", pat)
-            self.assertNotIn("(?<", pat)
-
-        rx_strict = re.compile(strict_pat)
-        rx_en = re.compile(en_pat, re.IGNORECASE)
-        is_blocked = lambda name: bool(rx_strict.search(name) or rx_en.search(name))
-
-        for should_allow in (
-            "美国 CN2 GIA",
-            "US-CN2-01",
-            "日本 CN2",
-            "us-cn2-01",
-            "新加坡 SG-01",
-            "CAN-01 Toronto",
-            "US-01 by Alice",
-            "US-01 led light",
-            "US-SHA256-01",
-            "US-SHA512-02",
-            "Tokyo Reality",
-        ):
-            self.assertFalse(is_blocked(should_allow), f"False-blocked AI-safe node: {should_allow}")
-
-        for should_block in (
-            "香港 01",
-            "HK01",
-            "hk-01",
-            "hkg-02",
-            "HKG-Premium",
-            "澳门 MO-01",
-            "CN-01 回国",
-            "cn-01",
-            "CN01",
-            "PEK-01",
-            "pek-02",
-            "PVG-01",
-            "PKX-02",
-            "SHA-01",
-            "SHA01",
-            "北京 01",
-            "上海 01",
-            "深圳 01",
-            "广州 01",
-            "成都 01",
-            "伊朗 01",
-            "白俄 01",
-            "朝鲜 01",
-            "North Korea 01",
-            "俄罗斯 MOW-01",
-            "Hong Kong 02",
-            "BY-01",
-        ):
-            self.assertTrue(is_blocked(should_block), f"Failed to block restricted AI node: {should_block}")
 
     def test_shadowrocket_surge_loon_p0_gates_and_ipv6_order(self) -> None:
         sr = self._read("shadowrocket/rules.conf")
@@ -312,6 +274,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         ln = self._read("loon/rules-snippet.conf")
         self.assertIn("[Remote Rule]", ln)
         self.assertIn("block-quic=true", ln)
+        for text in (ln, sg):
+            self.assertIn("[Rule]\nDEST-PORT,853,REJECT\nDEST-PORT,53,REJECT", text)
         self.assertFalse(any(line.strip().startswith("DOMAIN-SET,") for line in ln.splitlines()))
 
         for rel, txt in (
