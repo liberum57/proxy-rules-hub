@@ -295,7 +295,8 @@ function Register-AutoSyncTask {
         -DontStopIfGoingOnBatteries `
         -StartWhenAvailable `
         -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+        -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 5) `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
 
     Register-ScheduledTask `
         -TaskName $TaskName `
@@ -305,6 +306,15 @@ function Register-AutoSyncTask {
         -Settings $settings `
         -Description "Auto-sync AI-TUN-Guard Windows Firewall rules (AtLogOn + MSIX Update Event 400 + Hourly Diff Check)." `
         -Force | Out-Null
+}
+
+function Get-ProtectionPriority([string]$Path) {
+    # Protect active desktop entry points before the many bundled helper binaries.
+    switch -Regex ([IO.Path]::GetFileName($Path)) {
+        '^(chatgpt|codex|claude|gemini|antigravity)\.exe$' { return 0 }
+        '^(node|python3?|curl|git-remote-https|codex-app-server)\.exe$' { return 1 }
+        default { return 2 }
+    }
 }
 
 function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $false) {
@@ -326,6 +336,7 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
     $store = if ($VerifyOnly) { "ActiveStore" } else { "PersistentStore" }
     $existingRules = @(Get-NetFirewallRule -PolicyStore $store -ErrorAction Stop | Where-Object { $_.Group -eq $FirewallGroup })
     $validExistingPaths = @{}
+    $reenabled = 0
     $staleRules = New-Object System.Collections.ArrayList
 
     foreach ($rule in $existingRules) {
@@ -349,6 +360,7 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
             if ($rule.Enabled -ne "True") {
                 if ($VerifyOnly) { continue }
                 $rule | Enable-NetFirewallRule -ErrorAction Stop
+                $reenabled++
             }
             $validExistingPaths[$key] = $true
         } else {
@@ -377,7 +389,7 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
     }
     # Add before removing. No removal on incomplete scans or failed additions.
     $added = 0
-    foreach ($key in $desiredByPath.Keys) {
+    foreach ($key in ($desiredByPath.Keys | Sort-Object { Get-ProtectionPriority $_ }, { $_ })) {
         if (-not $validExistingPaths.ContainsKey($key)) {
             $item = $desiredByPath[$key]
             $exeName = Split-Path $item.Path -Leaf
@@ -404,15 +416,15 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
         }
     }
 
-    if ($RegisterTask) {
-        Register-AutoSyncTask
-    }
 
     if ($script:ScanFailed) { throw "Incomplete scan. Existing rules retained; retry sync." }
-    if ($added -eq 0 -and $removed -eq 0) {
+    if ($added -gt 0 -or $removed -gt 0 -or $reenabled -gt 0) {
+        Sync-FirewallRules -Cfg $Cfg -RegisterTask $false -VerifyOnly $true
+    }
+    if ($added -eq 0 -and $removed -eq 0 -and $reenabled -eq 0) {
         Write-Info "[OK] All $($desiredByPath.Count) outbound fail-closed rule(s) already up to date (0 changes)."
     } else {
-        Write-Info "[OK] Sync complete: Total=$($desiredByPath.Count) (Added=$added, Removed=$removed) in group '$FirewallGroup'."
+        Write-Info "[OK] Sync complete: Total=$($desiredByPath.Count) (Added=$added, Reenabled=$reenabled, Removed=$removed) in group '$FirewallGroup'."
     }
     if ($RegisterTask) {
         Write-Info "[OK] Scheduled task '$TaskName' registered (AtLogOn + MSIX Event 400 + Hourly Diff Check)."
@@ -557,8 +569,10 @@ $cfg = Load-GuardConfig
 switch ($Action) {
     "enable" {
         Install-GuardFiles -Cfg $cfg
+        # Register before the first scan so transient failures are retried.
+        Register-AutoSyncTask
         Sync-FirewallRules -Cfg $cfg -RegisterTask $true
-        Show-Status -Cfg $cfg
+        Test-GuardInstallation
     }
     "sync" {
         Sync-FirewallRules -Cfg $cfg -RegisterTask $false

@@ -41,7 +41,7 @@ function Get-NetFirewallRule($PolicyStore,$ErrorAction) {
                       DisplayName="AI-TUN-Guard [ChatGPT] app.exe"}
 }
 function Get-NetFirewallAddressFilter($ErrorAction) {
-    $addrs = if ($script:case -eq "current") { Get-BlockedLocalAddresses $false } else { @("old") }
+    $addrs = if (($script:case -eq "current" -or ($script:case -eq "changed" -and $script:events -contains "add"))) { Get-BlockedLocalAddresses $false } else { @("old") }
     [pscustomobject]@{LocalAddress=$addrs}
 }
 function Get-NetFirewallApplicationFilter($ErrorAction) {
@@ -54,22 +54,26 @@ function New-NetFirewallRule {
 function Remove-NetFirewallRule { $script:events += "remove" }
 function Enable-NetFirewallRule { throw "Unexpected enable" }
 function Register-AutoSyncTask { throw "Unexpected registration" }
-foreach ($scenario in @("empty", "partial", "add-failed", "current", "changed", "verify-bad")) {
+foreach ($scenario in @("empty", "partial", "add-failed", "current", "changed", "verify-bad", "verify-after-add")) {
     $script:case = $scenario
     $script:events = @()
     $failed = $false
     $why = "none"
     try { Sync-FirewallRules -Cfg $cfg -RegisterTask $false -VerifyOnly ($scenario -eq "verify-bad") }
     catch { $failed = $true; $why = $_.Exception.Message }
-    $expectedFailure = $scenario -in @("empty", "partial", "add-failed", "verify-bad")
+    $expectedFailure = $scenario -in @("empty", "partial", "add-failed", "verify-bad", "verify-after-add")
     if ($failed -ne $expectedFailure) { throw "Unexpected result for $scenario (failure=$failed): $why" }
     $expected = switch ($scenario) {
         "changed" { "add,remove" }
+        "verify-after-add" { "add,remove" }
         "partial" { "add" }
         "add-failed" { "add" }
         default { "" }
     }
     if (($script:events -join ",") -ne $expected) { throw "Unexpected writes for $scenario -> $script:events" }
+}
+if ((Get-ProtectionPriority 'C:\mock\ChatGPT.exe') -ge (Get-ProtectionPriority 'C:\mock\git.exe')) {
+    throw "Desktop apps must be protected first"
 }
 # Validate the command construction without touching Task Scheduler.
 $InstallDir = 'C:\Program Files\AI-TUN-Guard'
