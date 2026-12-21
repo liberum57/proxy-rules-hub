@@ -1,4 +1,4 @@
-# Check the installed Verge script and the production core without changing settings.
+﻿# Check the installed Verge script and the production core without changing settings.
 param([switch]$FilesOnly)
 
 $ErrorActionPreference = "Stop"
@@ -7,10 +7,22 @@ $vergeData = Join-Path $env:APPDATA "io.github.clash-verge-rev.clash-verge-rev"
 $installed = Join-Path $vergeData "profiles\Script.js"
 $generatedText = (Get-Content -LiteralPath $generated -Raw -Encoding UTF8) -replace "\r\n", [char]10
 $installedText = (Get-Content -LiteralPath $installed -Raw -Encoding UTF8) -replace "\r\n", [char]10
-"Repository: " + [regex]::Match($generatedText, "rules-version: [a-f0-9]{12}").Value
-"Installed:  " + [regex]::Match($installedText, "rules-version: [a-f0-9]{12}").Value
+
+function Format-Meta([string]$Text) {
+    $ver = [regex]::Match($Text, "rules-version:\s*([a-f0-9]{12})").Groups[1].Value
+    $src = [regex]::Match($Text, "source-version:\s*([a-f0-9]{8})").Groups[1].Value
+    $marker = [regex]::Match($Text, "active-marker:\s*(DOMAIN,ver-[a-f0-9]{8}\.src-[a-f0-9]{8}\.rules\.invalid,REJECT)").Groups[1].Value
+    $parts = @("rules-version: $(if ($ver) { $ver } else { 'missing' })")
+    if ($src) { $parts += "source-version: $src" }
+    if ($marker) { $parts += "marker: $marker" }
+    return ($parts -join " | ")
+}
+
+$expectedMarker = [regex]::Match($generatedText, "active-marker:\s*(DOMAIN,ver-[a-f0-9]{8}\.src-[a-f0-9]{8}\.rules\.invalid,REJECT)").Groups[1].Value
+"Repository: " + (Format-Meta $generatedText)
+"Installed:  " + (Format-Meta $installedText)
 if ($generatedText -cne $installedText) {
-    throw "The installed global script differs. Apply the repository script in Clash Verge."
+    throw "The installed global script differs. Run tools\Sync-VergeScript.ps1 (or apply the repository script in Clash Verge)."
 }
 "Global script matches."
 if ($FilesOnly) { return }
@@ -55,7 +67,7 @@ $encoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
     $json = & node (Join-Path $PSScriptRoot "verge-runtime.cjs") $generated $runtimePath
-    if ($LASTEXITCODE -ne 0) { throw "Runtime rule/DNS check failed. Check the active profile and DNS overrides." }
+    if ($LASTEXITCODE -ne 0) { throw "Runtime rule/DNS check failed. Click Reactivate Profile (重新激活订阅) in Clash Verge Rev, and check DNS overrides." }
     $expected = $json | ConvertFrom-Json
 } finally {
     [Console]::OutputEncoding = $encoding
@@ -92,6 +104,17 @@ if ($expected.mode -eq "daily") {
     if ($proxies.($proxies.PROXY.now).type -eq "URLTest") { Write-Warning "Automatic node selection is active." }
 }
 $activeRules = @((Read-CoreJson "/rules").rules)
+$liveMarkerEntry = $activeRules | Where-Object { $_.payload -match '^ver-[a-f0-9]{8}\.src-[a-f0-9]{8}\.rules\.invalid$' } | Select-Object -First 1
+if ($liveMarkerEntry) {
+    $liveMarker = "DOMAIN,$($liveMarkerEntry.payload),$($liveMarkerEntry.proxy)"
+    "Live Core:  marker: $liveMarker"
+    if ($expectedMarker -and $liveMarker -cne $expectedMarker) {
+        throw "Running core active marker ($liveMarker) differs from expected ($expectedMarker). Click Reactivate Profile (重新激活订阅) in Clash Verge Rev."
+    }
+} elseif ($expectedMarker) {
+    throw "Running core is missing expected active marker ($expectedMarker). Click Reactivate Profile (重新激活订阅) in Clash Verge Rev."
+}
+
 if ($activeRules.Count -ne $expectedRules.Count) { throw "The production core rule count differs." }
 for ($i = 0; $i -lt $activeRules.Count; $i++) {
     $entry = $activeRules[$i]

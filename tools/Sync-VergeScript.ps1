@@ -1,0 +1,411 @@
+﻿<#
+.SYNOPSIS
+  Safe one-click GitHub sync & rollback tool for Clash Verge Rev Global Extend Script.
+  - Zero background tasks / zero third-party services.
+  - Supports domestic & overseas networks (auto-uses Verge TUN or local mixed-port proxy if needed).
+  - Pre-validates JS syntax, main() output, and Mihomo core syntax before touching Verge.
+  - Preserves old Script.js on failure and keeps timestamped backups for one-click rollback.
+
+.EXAMPLE
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Sync-VergeScript.ps1
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Sync-VergeScript.ps1 -Action local
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Sync-VergeScript.ps1 -Action rollback
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Sync-VergeScript.ps1 -Action list-backups
+#>
+
+[CmdletBinding()]
+param(
+    [ValidateSet("update", "local", "rollback", "list-backups")]
+    [string]$Action = "update",
+
+    [string]$VergeDataDir = "",
+
+    [string]$ScriptSource = "",
+
+    [string]$BackupFile = "",
+
+    [switch]$SkipCoreValidation
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ([string]::IsNullOrWhiteSpace($VergeDataDir)) {
+    $VergeDataDir = Join-Path $env:APPDATA "io.github.clash-verge-rev.clash-verge-rev"
+}
+if ([string]::IsNullOrWhiteSpace($ScriptSource)) {
+    $ScriptSource = Join-Path $RepoRoot "dist\clash-verge\Script.js"
+}
+$ProfilesDir = Join-Path $VergeDataDir "profiles"
+$InstalledScript = Join-Path $ProfilesDir "Script.js"
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Read-NormalizedUtf8([string]$Path) {
+    return ((Get-Content -LiteralPath $Path -Raw -Encoding UTF8) -replace "\r\n", "`n")
+}
+
+function Get-ScriptVersionMeta([string]$Text) {
+    $ver = [regex]::Match($Text, "rules-version:\s*([a-f0-9]{12})").Groups[1].Value
+    $src = [regex]::Match($Text, "source-version:\s*([a-f0-9]{8})").Groups[1].Value
+    $marker = [regex]::Match($Text, "active-marker:\s*(DOMAIN,ver-[a-f0-9]{8}\.src-[a-f0-9]{8}\.rules\.invalid,REJECT)").Groups[1].Value
+    return [PSCustomObject]@{
+        RulesVersion  = if ($ver) { $ver } else { "unknown" }
+        SourceVersion = if ($src) { $src } else { "-" }
+        ActiveMarker  = if ($marker) { $marker } else { "-" }
+    }
+}
+
+function Get-VergeMixedPort([string]$DataDir) {
+    foreach ($cfgName in @("config.yaml", "verge.yaml")) {
+        $p = Join-Path $DataDir $cfgName
+        if (Test-Path -LiteralPath $p) {
+            $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8
+            $m = [regex]::Match($raw, '(?m)^(?:mixed-port|verge_mixed_port):\s*(\d+)\s*$')
+            if ($m.Success) {
+                return [int]$m.Groups[1].Value
+            }
+        }
+    }
+    return 7897
+}
+
+function Test-LocalPortOpen([int]$Port) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(400, $false)) {
+            $client.EndConnect($ar)
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Invoke-Git([string[]]$GitArgs, [string]$ProxyUrl = "") {
+    $allArgs = @("-C", $RepoRoot)
+    if ($ProxyUrl) {
+        $allArgs += @("-c", "http.proxy=$ProxyUrl", "-c", "https.proxy=$ProxyUrl")
+    }
+    $allArgs += $GitArgs
+    $oldEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $output = & git @allArgs 2>&1
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldEap
+    }
+    return [PSCustomObject]@{
+        ExitCode = $code
+        Output   = ($output | Out-String).Trim()
+    }
+}
+
+function Sync-RepositoryFromGitHub([string]$DataDir) {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw "git is not installed or not in PATH."
+    }
+    $branchRes = Invoke-Git @("rev-parse", "--abbrev-ref", "HEAD")
+    if ($branchRes.ExitCode -ne 0 -or $branchRes.Output -ne "main") {
+        throw "Repository must be on branch 'main' for remote update (current: '$($branchRes.Output)'). Use -Action local to apply the current working tree."
+    }
+    $statusRes = Invoke-Git @("status", "--porcelain")
+    if ($statusRes.ExitCode -ne 0) {
+        throw "Unable to inspect git status: $($statusRes.Output)"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($statusRes.Output)) {
+        throw "Repository has uncommitted changes. Commit/stash first, or run with -Action local to deploy the current local dist/clash-verge/Script.js."
+    }
+
+    Write-Host "[1/3] Fetching latest main from GitHub..."
+    $fetch = Invoke-Git @("fetch", "--quiet", "origin", "main")
+    if ($fetch.ExitCode -ne 0) {
+        $port = Get-VergeMixedPort $DataDir
+        if (Test-LocalPortOpen $port) {
+            $proxy = "http://127.0.0.1:$port"
+            Write-Host "      Direct/TUN fetch failed; retrying via Clash Verge local proxy ($proxy)..."
+            $fetch = Invoke-Git @("fetch", "--quiet", "origin", "main") $proxy
+        }
+    }
+    if ($fetch.ExitCode -ne 0) {
+        throw "Failed to fetch origin/main (existing Verge Script.js untouched): $($fetch.Output)"
+    }
+
+    $merge = Invoke-Git @("merge", "--ff-only", "origin/main")
+    if ($merge.ExitCode -ne 0) {
+        throw "Fast-forward merge failed (existing Verge Script.js untouched): $($merge.Output)"
+    }
+    Write-Host "      Repository synchronized to $( (Invoke-Git @('rev-parse', '--short', 'HEAD')).Output )."
+}
+
+function Test-CandidateScript([string]$CandidateText, [string]$DataDir, [bool]$CheckCore) {
+    if ([string]::IsNullOrWhiteSpace($CandidateText)) {
+        throw "Candidate Script.js is empty."
+    }
+    $meta = Get-ScriptVersionMeta $CandidateText
+    if ($meta.RulesVersion -eq "unknown") {
+        throw "Candidate Script.js is missing a valid rules-version header."
+    }
+
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $nodeCmd) {
+        Write-Warning "Node.js not found; skipping JS syntax and main() runtime pre-validation."
+        return $meta
+    }
+
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("verge-sync-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+    try {
+        $tmpScript = Join-Path $tmpDir "Script.js"
+        [IO.File]::WriteAllText($tmpScript, $CandidateText, $Utf8NoBom)
+
+        $oldEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $chkOut = & node --check $tmpScript 2>&1
+            $chkCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $oldEap
+        }
+        if ($chkCode -ne 0) {
+            throw "Candidate Script.js failed JS syntax check: $($chkOut | Out-String)"
+        }
+
+        $validatorJs = @'
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const text = fs.readFileSync(process.argv[2], "utf8");
+const expectedMarker = process.argv[3] || "";
+const outJsonPath = process.argv[4];
+const ctx = vm.createContext({});
+vm.runInContext(text, ctx);
+assert.equal(typeof ctx.main, "function", "main() function missing");
+
+function run(input) {
+  ctx.__verge_config__ = input;
+  return JSON.parse(JSON.stringify(ctx.main(input, "validation")));
+}
+
+const multi = run({
+  proxies: [
+    { name: "SG-01", type: "http", server: "127.0.0.1", port: 9 },
+    { name: "JP-01", type: "http", server: "127.0.0.1", port: 10 },
+  ],
+  rules: ["MATCH,DIRECT"],
+  dns: { nameserver: ["system"] },
+  tun: { enable: true, "route-exclude-address": ["0.0.0.0/0"] },
+});
+assert.equal(multi.mode, "rule");
+assert.equal(multi.ipv6, true);
+assert.equal(multi.dns.ipv6, false);
+assert.deepEqual(multi.tun["route-exclude-address"], []);
+assert.equal(multi.rules[0], "DST-PORT,853,REJECT");
+assert.deepEqual(multi.rules.slice(-2), ["MATCH,PROXY", "MATCH,REJECT"]);
+const groups = Object.fromEntries(multi["proxy-groups"].map(g => [g.name, g]));
+assert.ok(groups.PROXY && groups.GLOBAL, "PROXY/GLOBAL group missing");
+assert.ok(!groups.PROXY.proxies.includes("DIRECT"), "PROXY must not contain DIRECT");
+assert.ok(!groups.GLOBAL.proxies.includes("DIRECT"), "GLOBAL must not contain DIRECT");
+if (expectedMarker && expectedMarker !== "-") {
+  assert.ok(multi.rules.includes(expectedMarker), "Active marker missing from daily rules");
+}
+
+const empty = run({ proxies: [], rules: ["MATCH,DIRECT"] });
+assert.equal(empty.rules[empty.rules.length - 1], "MATCH,REJECT");
+assert.equal(empty["geo-auto-update"], false);
+assert.deepEqual(empty["proxy-groups"][0].proxies, ["REJECT"]);
+if (expectedMarker && expectedMarker !== "-") {
+  assert.ok(empty.rules.includes(expectedMarker), "Active marker missing from empty rules");
+}
+
+multi["geo-auto-update"] = false;
+multi["geox-url"] = Object.fromEntries(Object.keys(multi["geox-url"]).map(k => [k, "http://127.0.0.1:9/" + k]));
+fs.writeFileSync(outJsonPath, JSON.stringify(multi), "utf8");
+'@
+        $validatorPath = Join-Path $tmpDir "validate.cjs"
+        $renderedPath = Join-Path $tmpDir "rendered.json"
+        [IO.File]::WriteAllText($validatorPath, $validatorJs, $Utf8NoBom)
+
+        $oldEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $valOut = & node $validatorPath $tmpScript $meta.ActiveMarker $renderedPath 2>&1
+            $valCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $oldEap
+        }
+        if ($valCode -ne 0) {
+            throw "Candidate Script.js failed runtime policy validation: $($valOut | Out-String)"
+        }
+
+        if ($CheckCore) {
+            $core = $env:MIHOMO_BIN
+            if (-not $core -and (Test-Path -LiteralPath "D:\Apps\Clash Verge\verge-mihomo.exe")) {
+                $core = "D:\Apps\Clash Verge\verge-mihomo.exe"
+            }
+            $geoip = Join-Path $DataDir "geoip.dat"
+            $geosite = Join-Path $DataDir "geosite.dat"
+            if ($core -and (Test-Path -LiteralPath $core) -and (Test-Path -LiteralPath $geoip) -and (Test-Path -LiteralPath $geosite)) {
+                $coreDir = Join-Path $tmpDir "core"
+                New-Item -ItemType Directory -Force -Path $coreDir | Out-Null
+                Copy-Item -LiteralPath $geoip -Destination (Join-Path $coreDir "geoip.dat")
+                Copy-Item -LiteralPath $geosite -Destination (Join-Path $coreDir "geosite.dat")
+                $cfgPath = Join-Path $coreDir "check.yaml"
+                Copy-Item -LiteralPath $renderedPath -Destination $cfgPath
+                $oldEap = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = "Continue"
+                    $coreOut = & $core -t -d $coreDir -f $cfgPath 2>&1
+                    $coreCode = $LASTEXITCODE
+                } finally {
+                    $ErrorActionPreference = $oldEap
+                }
+                if ($coreCode -ne 0) {
+                    throw "Candidate Script.js failed Mihomo -t check: $($coreOut | Out-String)"
+                }
+            }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpDir) {
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $meta
+}
+
+function Get-ScriptBackups([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Dir -Filter "Script.js.*.bak" -File | Sort-Object LastWriteTimeUtc -Descending)
+}
+
+function Write-ScriptAtomically([string]$TargetPath, [string]$Content, [string]$BackupTag) {
+    $dir = Split-Path -Parent $TargetPath
+    if (-not (Test-Path -LiteralPath $dir)) {
+        throw "Clash Verge profiles directory not found: $dir"
+    }
+
+    $backupPath = $null
+    if (Test-Path -LiteralPath $TargetPath) {
+        $oldText = Read-NormalizedUtf8 $TargetPath
+        $oldMeta = Get-ScriptVersionMeta $oldText
+        $stamp = (Get-Date).ToString("yyyyMMddHHmmss")
+        $tag = if ($BackupTag) { "$BackupTag.$($oldMeta.RulesVersion).$stamp" } else { "$($oldMeta.RulesVersion).$stamp" }
+        $backupPath = Join-Path $dir "Script.js.$tag.bak"
+        [IO.File]::WriteAllText($backupPath, $oldText, $Utf8NoBom)
+    }
+
+    $tmp = Join-Path $dir ("Script.js." + [Guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        [IO.File]::WriteAllText($tmp, $Content, $Utf8NoBom)
+        if (Test-Path -LiteralPath $TargetPath) {
+            [IO.File]::Replace($tmp, $TargetPath, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($tmp, $TargetPath)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # Keep the 10 newest backups so rollback stays easy without unbounded disk growth.
+    $allBackups = @(Get-ScriptBackups $dir)
+    if ($allBackups.Count -gt 10) {
+        $allBackups | Select-Object -Skip 10 | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    return $backupPath
+}
+
+switch ($Action) {
+    "list-backups" {
+        $backups = @(Get-ScriptBackups $ProfilesDir)
+        if (-not $backups.Count) {
+            Write-Host "No Script.js backups found in $ProfilesDir."
+            return
+        }
+        Write-Host "Available Script.js backups in $ProfilesDir (newest first):"
+        foreach ($b in $backups) {
+            $m = Get-ScriptVersionMeta (Read-NormalizedUtf8 $b.FullName)
+            Write-Host ("  - {0}  | rules-version: {1} | source: {2} | {3}" -f $b.Name, $m.RulesVersion, $m.SourceVersion, $b.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"))
+        }
+        return
+    }
+
+    "rollback" {
+        if (-not [string]::IsNullOrWhiteSpace($BackupFile)) {
+            $chosen = if ([IO.Path]::IsPathRooted($BackupFile)) { $BackupFile } else { Join-Path $ProfilesDir $BackupFile }
+            if (-not (Test-Path -LiteralPath $chosen)) {
+                throw "Specified backup file not found: $chosen"
+            }
+            $backupItem = Get-Item -LiteralPath $chosen
+        } else {
+            $backups = @(Get-ScriptBackups $ProfilesDir)
+            if (-not $backups.Count) {
+                throw "No Script.js backup found in $ProfilesDir to roll back to."
+            }
+            $backupItem = $backups[0]
+        }
+
+        Write-Host "[1/2] Validating backup $($backupItem.Name)..."
+        $candidateText = Read-NormalizedUtf8 $backupItem.FullName
+        $newMeta = Test-CandidateScript $candidateText $VergeDataDir (-not $SkipCoreValidation)
+
+        Write-Host "[2/2] Restoring backup atomically..."
+        $preRollback = Write-ScriptAtomically $InstalledScript $candidateText "pre-rollback"
+        Write-Host "[OK] Rolled back Global Extend Script to $($backupItem.Name)."
+        Write-Host "     rules-version:  $($newMeta.RulesVersion)"
+        Write-Host "     source-version: $($newMeta.SourceVersion)"
+        Write-Host "     active-marker:  $($newMeta.ActiveMarker)"
+        if ($preRollback) {
+            Write-Host "     Previous copy saved as: $(Split-Path -Leaf $preRollback)"
+        }
+        Write-Host "Next: In Clash Verge Rev, open Profiles (订阅) -> click Reactivate Profile (重新激活订阅) to apply."
+        return
+    }
+
+    default {
+        if ($Action -eq "update") {
+            Sync-RepositoryFromGitHub $VergeDataDir
+        } else {
+            Write-Host "[1/3] Using local script source: $ScriptSource"
+        }
+
+        if (-not (Test-Path -LiteralPath $ScriptSource)) {
+            throw "Script source not found: $ScriptSource"
+        }
+        Write-Host "[2/3] Validating Script.js syntax, policy invariants and Mihomo compatibility..."
+        $candidateText = Read-NormalizedUtf8 $ScriptSource
+        $newMeta = Test-CandidateScript $candidateText $VergeDataDir (-not $SkipCoreValidation)
+
+        $oldMeta = $null
+        if (Test-Path -LiteralPath $InstalledScript) {
+            $currentText = Read-NormalizedUtf8 $InstalledScript
+            $oldMeta = Get-ScriptVersionMeta $currentText
+            if ($currentText -ceq $candidateText) {
+                Write-Host "[3/3] Clash Verge Rev Global Extend Script is already up to date."
+                Write-Host "      rules-version:  $($newMeta.RulesVersion)"
+                Write-Host "      source-version: $($newMeta.SourceVersion)"
+                Write-Host "      active-marker:  $($newMeta.ActiveMarker)"
+                return
+            }
+        }
+
+        Write-Host "[3/3] Backing up previous script and installing atomically..."
+        $backupPath = Write-ScriptAtomically $InstalledScript $candidateText ""
+        Write-Host "[OK] Updated Clash Verge Rev Global Extend Script."
+        if ($oldMeta) {
+            Write-Host "     Previous: rules-version=$($oldMeta.RulesVersion) | source=$($oldMeta.SourceVersion)"
+        }
+        Write-Host "     Current:  rules-version=$($newMeta.RulesVersion) | source=$($newMeta.SourceVersion)"
+        Write-Host "     Marker:   $($newMeta.ActiveMarker)"
+        if ($backupPath) {
+            Write-Host "     Backup:   $(Split-Path -Leaf $backupPath)"
+        }
+        Write-Host "Next: In Clash Verge Rev, open Profiles (订阅) -> click Reactivate Profile (重新激活订阅), then run Test-VergeScriptSync.ps1."
+    }
+}

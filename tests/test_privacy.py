@@ -1,10 +1,11 @@
-"""Offline scenarios for the generated script, YAML, iOS, and Windows guard."""
+"""Offline scenarios for the generated script, Shadowrocket config, Verge sync tool, and Windows guard."""
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +48,7 @@ class ScriptPrivacyTests(unittest.TestCase):
         subprocess.run([NODE, str(ROOT / "tests/test_verge_runtime.cjs")], check=True, timeout=10)
 
     def test_empty_subscriptions_never_restore_original_rules(self):
+        meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))
         bad = {"rules": ["MATCH,DIRECT"], "mode": "direct", "dns": {"nameserver": ["system"]}}
         cases = [None, {}, bad, dict(bad, proxies=[]),
                  dict(bad, proxies=[{"name": "bypass", "type": "direct"}]),
@@ -55,6 +57,7 @@ class ScriptPrivacyTests(unittest.TestCase):
                  dict(bad, **{"proxy-providers": {"bad": {"type": "inline", "payload": []}}})]
         for out in generate(cases):
             self.assertEqual(out["mode"], "rule")
+            self.assertEqual(out["rules"][:3], ["DST-PORT,853,REJECT", "DST-PORT,53,REJECT", meta["active_marker"]])
             self.assertEqual(out["rules"][-1], "MATCH,REJECT")
             self.assertFalse(any("GEO" in r for r in out["rules"]))
             self.assertFalse(out["geo-auto-update"])
@@ -136,18 +139,47 @@ class ScriptPrivacyTests(unittest.TestCase):
                 app["dns"]["nameserver-policy"] = normalized
                 self.assertEqual(app, generic)
 
-    def test_untrusted_dns_tun_and_listeners(self):
-        case = {"proxies": [HOST], "hosts": {"+.com": "127.0.0.1"}, "listeners": [{"proxy": "DIRECT"}],
-                "sub-rules": {"in": ["MATCH,DIRECT"]}, "tunnels": ["untrusted"], "allow-lan": True,
-                "dns": {"proxy-server-nameserver": ["system", "dhcp://system", "192.0.2.1:53",
-                         "https://223.5.5.5/dns-query#ecs=192.0.2.1/24"],
-                        "proxy-server-nameserver-policy": {"+.net": ["system"]}},
-                "tun": {"enable": False, "device": "Mihomo", "mtu": 1500, "dns-mode": "disabled",
-                        "route-address": ["192.0.2.0/24"], "route-exclude-address": ["0.0.0.0/0", "::/0"],
-                        "exclude-package": ["demo"], "include-interface": ["bad"]}}
+    def test_airport_subscription_rules_dns_groups_and_untrusted_keys_are_fully_overridden(self):
+        case = {
+            "proxies": [HOST],
+            "proxy-groups": [{"name": "AirportGroup", "type": "select", "proxies": ["DIRECT"]}],
+            "rules": ["DOMAIN-SUFFIX,openai.com,DIRECT", "MATCH,DIRECT"],
+            "rule-providers": {"airport-rules": {"type": "http", "url": "https://airport.invalid/r.yaml"}},
+            "hosts": {"+.com": "127.0.0.1"},
+            "listeners": [{"proxy": "DIRECT"}],
+            "sub-rules": {"in": ["MATCH,DIRECT"]},
+            "tunnels": ["untrusted"],
+            "ebpf": {"redirect-to-tun": ["eth0"]},
+            "routing-mark": 6666,
+            "interface-name": "eth0",
+            "ntp": {"enable": True, "server": "ntp.airport.invalid"},
+            "allow-lan": True,
+            "dns": {
+                "proxy-server-nameserver": [
+                    "system",
+                    "dhcp://system",
+                    "192.0.2.1:53",
+                    "https://223.5.5.5/dns-query#ecs=192.0.2.1/24",
+                ],
+                "proxy-server-nameserver-policy": {"+.net": ["system"]},
+            },
+            "tun": {
+                "enable": False,
+                "device": "Mihomo",
+                "mtu": 1500,
+                "dns-mode": "disabled",
+                "route-address": ["192.0.2.0/24"],
+                "route-exclude-address": ["0.0.0.0/0", "::/0"],
+                "exclude-package": ["demo"],
+                "include-interface": ["bad"],
+            },
+        }
         out, = generate([case])
-        for key in ("listeners", "hosts", "tunnels", "sub-rules"):
+        for key in build.UNTRUSTED_SUBSCRIPTION_KEYS:
             self.assertNotIn(key, out)
+        self.assertEqual(set(groups(out)), {"PROXY", "GLOBAL"})
+        self.assertNotIn("DOMAIN-SUFFIX,openai.com,DIRECT", out["rules"])
+        self.assertNotIn("MATCH,DIRECT", out["rules"])
         self.assertFalse(out["allow-lan"])
         tun, dns = out["tun"], out["dns"]
         self.assertTrue(tun["enable"] and tun["strict-route"] and tun["auto-route"])
@@ -166,14 +198,10 @@ class ScriptPrivacyTests(unittest.TestCase):
         self.assertEqual(dns["nameserver"], build.REMOTE_DOH)
 
     def test_udp_fallthrough_and_daily_routing(self):
+        meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))
         out, = generate([{"proxies": [HOST]}])
-        yaml = (ROOT / "dist/mihomo" / "override.yaml").read_text("utf8")
-        yaml_rules = [line.strip()[2:] for line in yaml.split("\nrules:\n")[1].splitlines() if line.startswith("  - ")]
-        self.assertEqual(yaml_rules, out["rules"])
-        self.assertNotIn("proxy-groups:", yaml)
-        self.assertNotIn("AI 专用", yaml)
         rules = out["rules"]
-        self.assertEqual(rules[0], "DST-PORT,853,REJECT")
+        self.assertEqual(rules[:3], ["DST-PORT,853,REJECT", "DST-PORT,53,REJECT", meta["active_marker"]])
         self.assertEqual(rules[-2:], ["MATCH,PROXY", "MATCH,REJECT"])
         for i, rule in enumerate(rules):
             match, target = rule.rsplit(",", 1)
@@ -184,14 +212,16 @@ class ScriptPrivacyTests(unittest.TestCase):
         self.assertLess(rules.index("GEOIP,CN,DIRECT,no-resolve"), rules.index("IP-CIDR6,::/0,REJECT,no-resolve"))
 
 
-class MobileAndGuardTests(unittest.TestCase):
+class MobileAndWindowsToolsTests(unittest.TestCase):
     def test_shadowrocket_config(self):
         cfg = {"direct_domains": ["local.example"], "proxy_domains": ["proxy.example"],
                "reject_domains": ["deny.example"]}
         text = build.build_shadowrocket_conf(cfg)
+        meta = build.extract_version_info(text)
         general, rules = text.split("[Rule]\n")
         self.assertIn("bypass-system = false", general)
         self.assertNotIn("bypass-tun", general)
+        self.assertNotIn("update-url", general.lower())
         self.assertIn("udp-policy-not-supported-behaviour = REJECT", general)
         self.assertIn("dns-fallback-system = false", general)
         self.assertIn("dns-direct-system = false", general)
@@ -207,11 +237,11 @@ class MobileAndGuardTests(unittest.TestCase):
                 self.assertTrue(line.endswith(",no-resolve"))
         self.assertIn("DOMAIN-SUFFIX,local.example,DIRECT", rules)
         self.assertIn("DOMAIN-SUFFIX,openai.com,PROXY", rules)
-        ordered = [*build.DNS_PORT_GUARD, "DOMAIN-SUFFIX,deny.example,REJECT",
+        ordered = [*build.DNS_PORT_GUARD, meta["active_marker"], "DOMAIN-SUFFIX,deny.example,REJECT",
                    "DOMAIN-SUFFIX,proxy.example,PROXY", "DOMAIN-SUFFIX,local.example,DIRECT",
-                   "DOMAIN-SUFFIX,openai.com,PROXY", build.APPLE_RULES_URLS["private"],
-                   build.APPLE_RULES_URLS["ai"], build.APPLE_RULES_URLS["apple_cn"],
-                   build.APPLE_RULES_URLS["direct_domain_set"], "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+                   "DOMAIN-SUFFIX,openai.com,PROXY", build.SHADOWROCKET_RULES_URLS["private"],
+                   build.SHADOWROCKET_RULES_URLS["ai"], build.SHADOWROCKET_RULES_URLS["apple_cn"],
+                   build.SHADOWROCKET_RULES_URLS["direct_domain_set"], "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
                    "GEOIP,CN,DIRECT,no-resolve", "IP-CIDR6,::/0,REJECT,no-resolve", "FINAL,PROXY"]
         positions = [rules.index(item) for item in ordered]
         self.assertEqual(positions, sorted(positions))
@@ -234,3 +264,59 @@ class MobileAndGuardTests(unittest.TestCase):
     def test_guard_mock_sync(self):
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", str(ROOT / "tests/test_guard.ps1")], check=True, timeout=45)
+
+    @unittest.skipUnless(os.name == "nt" and NODE, "Requires Windows PowerShell and Node.js")
+    def test_verge_sync_tool_validates_backs_up_and_rolls_back(self):
+        sync_ps1 = str(ROOT / "tools/Sync-VergeScript.ps1")
+        real_js = (ROOT / "dist/clash-verge/Script.js").read_text("utf8")
+        alt_cfg = {"direct_domains": ["captive.apple.com"], "proxy_domains": ["example.org"], "reject_domains": []}
+        old_js = build.build_clash_verge_script(alt_cfg)
+
+        with tempfile.TemporaryDirectory() as td:
+            verge_dir = Path(td)
+            profiles = verge_dir / "profiles"
+            profiles.mkdir()
+            installed = profiles / "Script.js"
+            installed.write_text(old_js, encoding="utf-8", newline="\n")
+
+            # 1. Broken candidate must be rejected and leave existing Script.js untouched.
+            broken = verge_dir / "broken.js"
+            broken.write_text("// rules-version: 1234567890ab\nfunction main( { broken", encoding="utf-8")
+            bad = subprocess.run(
+                [
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", sync_ps1, "-Action", "local", "-VergeDataDir", str(verge_dir),
+                    "-ScriptSource", str(broken), "-SkipCoreValidation",
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(installed.read_text("utf8"), old_js)
+            self.assertEqual(list(profiles.glob("Script.js.*.bak")), [])
+
+            # 2. Valid update installs atomically and creates backup.
+            ok = subprocess.run(
+                [
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", sync_ps1, "-Action", "local", "-VergeDataDir", str(verge_dir),
+                    "-SkipCoreValidation",
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertEqual(installed.read_text("utf8"), real_js)
+            backups = list(profiles.glob("Script.js.*.bak"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text("utf8"), old_js)
+
+            # 3. Rollback restores the old script cleanly.
+            rb = subprocess.run(
+                [
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", sync_ps1, "-Action", "rollback", "-VergeDataDir", str(verge_dir),
+                    "-SkipCoreValidation",
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+            self.assertEqual(installed.read_text("utf8"), old_js)

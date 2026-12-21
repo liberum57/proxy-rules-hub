@@ -1,4 +1,4 @@
-name: Build & Audit Multi-Client Proxy Rules
+name: Build & Audit Proxy Rules
 
 on:
   push:
@@ -8,8 +8,8 @@ on:
     branches:
       - main
   schedule:
-    # Daily at 10:17 Singapore time. Clients refresh their public data independently.
-    - cron: "17 2 * * *"
+    # Weekly on Monday 10:17 Singapore time. Clients refresh Geo/rule-sets independently.
+    - cron: "17 2 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -49,7 +49,39 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Build all client configs (zero warnings)
+      - name: Secret leak safety check
+        run: |
+          python3 - <<'EOF'
+          import re, subprocess, sys
+          patterns = [
+              ("GitHub Classic PAT", re.compile(r"\bghp_[A-Za-z0-9]{20,}\b")),
+              ("GitHub Fine-Grained PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+              ("Private Key Block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+              ("Authenticated GitHub Raw URL", re.compile(r"https://[^/\s<>\"']+:[^/\s<>\"']+@raw\.githubusercontent\.com")),
+          ]
+          files = subprocess.check_output(["git", "ls-files", "-z"]).decode("utf-8").split("\0")
+          hits = []
+          for rel in files:
+              if not rel:
+                  continue
+              try:
+                  text = open(rel, encoding="utf-8").read()
+              except UnicodeDecodeError:
+                  continue
+              for label, rx in patterns:
+                  for m in rx.finditer(text):
+                      snippet = m.group(0)
+                      if "<" in snippet or "YOUR_" in snippet or "TOKEN" in snippet or "PAT" in snippet:
+                          continue
+                      hits.append(f"{rel}: matched {label}")
+          if hits:
+              for h in hits:
+                  print(f"::error::{h}")
+              sys.exit(1)
+          print("Secret leak check passed: 0 credentials detected in tracked files.")
+          EOF
+
+      - name: Build client configs (zero warnings)
         run: python3 -W error scripts/build.py
 
       - name: Check generated files including untracked files
@@ -71,6 +103,7 @@ jobs:
           MIHOMO_VERSION: v1.19.34
           MIHOMO_SHA256: 0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/mihomo-data"
           core="$RUNNER_TEMP/mihomo"
           url="https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VERSION/mihomo-linux-amd64-v1-$MIHOMO_VERSION.gz"
@@ -79,8 +112,12 @@ jobs:
           gzip -dc "$core.gz" > "$core"
           chmod +x "$core"
           for kind in geoip geosite; do
-            url=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from build import GEOX_URLS; print(GEOX_URLS[sys.argv[1]])' "$kind")
-            curl -fsSL --retry 3 --max-time 90 "$url" -o "$RUNNER_TEMP/mihomo-data/$kind.dat"
+            primary=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from build import GEOX_URLS; print(GEOX_URLS[sys.argv[1]])' "$kind")
+            fallback="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/$kind.dat"
+            if ! curl -fsSL --retry 3 --retry-delay 2 --max-time 90 "$primary" -o "$RUNNER_TEMP/mihomo-data/$kind.dat"; then
+              echo "::warning::Primary CDN download failed for $kind.dat; falling back to GitHub raw origin."
+              curl -fsSL --retry 3 --retry-delay 2 --max-time 90 "$fallback" -o "$RUNNER_TEMP/mihomo-data/$kind.dat"
+            fi
           done
           {
             echo "MIHOMO_BIN=$core"
@@ -88,29 +125,9 @@ jobs:
             echo "REQUIRE_MIHOMO_TESTS=1"
           } >> "$GITHUB_ENV"
 
-      - name: Prepare pinned sing-box and Xray for configuration validation
-        working-directory: ${{ runner.temp }}
-        shell: bash
+      - name: Validate JS syntax & Anti-Leak P0 Regression Suite
         run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 --max-time 90 https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-amd64.tar.gz -o sb.tar.gz
-          echo "24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33  sb.tar.gz" | sha256sum -c -
-          tar -xzf sb.tar.gz --strip-components=1 sing-box-1.14.9-linux-amd64/sing-box
-          curl -fsSL --retry 3 --max-time 90 https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip -o xr.zip
-          echo "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82  xr.zip" | sha256sum -c -
-          unzip -q xr.zip xray
-          chmod +x sing-box xray
-          echo "SING_BOX_BIN=$PWD/sing-box" >> "$GITHUB_ENV"
-          echo "XRAY_BIN=$PWD/xray" >> "$GITHUB_ENV"
-
-      - name: Validate JSON, YAML, JS & Anti-Leak P0 Regression Suite
-        run: |
-          python3 -m json.tool dist/v2rayn/routing.json > /dev/null
-          python3 -m json.tool dist/v2rayn/dns-xray.json > /dev/null
-          python3 -m json.tool dist/v2rayn/dns-singbox.json > /dev/null
-          python3 -m json.tool dist/sing-box/route.json > /dev/null
           node --check dist/clash-verge/Script.js
-          ruby -ryaml -e "YAML.load_file('dist/mihomo/override.yaml')"
           python3 -m unittest discover -s tests -v
 
   publish:
@@ -142,7 +159,7 @@ jobs:
           fi
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m "chore: auto-rebuild multi-client rules from custom.yaml"
+              commit -m "chore: auto-rebuild rules from custom.yaml"
           if ! git push origin HEAD:refs/heads/main; then
             current=$(remote_head)
             if [ "$current" = "$GITHUB_SHA" ]; then
@@ -175,68 +192,48 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'EOF'
-          import datetime, json, os, re, time, urllib.request
-          import sys
+          import datetime, json, os, re, sys
           sys.path.insert(0, "scripts")
-          from build import APPLE_RULES_URLS
-          from audit import audit_profiles, audit_sizes, check_binary
-          public_lists = {}
+          from build import SHADOWROCKET_RULES_URLS
+          from audit import audit_profiles, audit_sizes, check_binary, fetch_text
 
-          def fetch_with_retry(url, method="GET", timeout=20, attempts=3, headers=None):
-              last_exc = None
-              req_headers = {"User-Agent": "proxy-rules-hub-healthcheck/2.0"}
-              if headers:
-                  req_headers.update(headers)
-              for attempt in range(1, attempts + 1):
-                  try:
-                      req = urllib.request.Request(url, headers=req_headers, method=method)
-                      with urllib.request.urlopen(req, timeout=timeout) as r:
-                          assert r.status == 200, f"HTTP {r.status} for {url}"
-                          cl = r.headers.get("Content-Length")
-                          body = r.read().decode("utf-8", "ignore") if method == "GET" else ""
-                          return body, cl
-                  except Exception as exc:
-                      last_exc = exc
-                      if attempt < attempts:
-                          time.sleep(attempt * 2)
-              raise RuntimeError(f"Failed {url} after {attempts} attempts: {last_exc}")
+          public_lists = {}
+          warnings = []
+          failures = []
 
           domain_set_urls = set()
           rule_set_urls = set()
           binary_urls = set()
           github_repos = set()
 
-          for p in ("dist/shadowrocket/rules.conf", "dist/surge/rules-snippet.conf", "dist/loon/rules-snippet.conf"):
-              txt = open(p, encoding="utf-8").read()
-              for line in txt.splitlines():
-                  s = line.strip()
-                  if not s or s.startswith("#"):
-                      continue
-                  urls_in_line = [u for u in re.findall(r"https://[^\s,\"']+", s) if "dns-query" not in u]
-                  for u in urls_in_line:
-                      if s.startswith("DOMAIN-SET,"):
-                          domain_set_urls.add(u)
-                      else:
-                          rule_set_urls.add(u)
+          sr_txt = open("dist/shadowrocket/rules.conf", encoding="utf-8").read()
+          for line in sr_txt.splitlines():
+              s = line.strip()
+              if not s or s.startswith("#"):
+                  continue
+              urls_in_line = [u for u in re.findall(r"https://[^\s,\"']+", s) if "dns-query" not in u]
+              for u in urls_in_line:
+                  if s.startswith("DOMAIN-SET,"):
+                      domain_set_urls.add(u)
+                  else:
+                      rule_set_urls.add(u)
 
-          for p in ("dist/sing-box/route.json", "dist/mihomo/override.yaml", "dist/clash-verge/Script.js"):
-              txt = open(p, encoding="utf-8").read()
-              for u in re.findall(r"https://[^\s,\"']+", txt):
-                  if "dns-query" not in u and "gstatic" not in u:
-                      binary_urls.add(u)
+          js_txt = open("dist/clash-verge/Script.js", encoding="utf-8").read()
+          for u in re.findall(r"https://[^\s,\"']+", js_txt):
+              if "dns-query" not in u and "gstatic" not in u:
+                  binary_urls.add(u)
 
           for u in domain_set_urls | rule_set_urls | binary_urls:
               m = re.search(r"/gh/([^/]+/[^/@]+)@", u)
               if m:
                   github_repos.add(m.group(1))
 
-          failures = []
           if len(github_repos) < 3:
               failures.append(
                   f"Expected >= 3 upstream GitHub repos for liveness check, found {len(github_repos)}: {sorted(github_repos)}"
               )
 
-          # 1. Strict whitelist check for DOMAIN-SET lists
+          # 1. Strict whitelist check for Shadowrocket DOMAIN-SET lists
           with open("tests/service_domains.json", encoding="utf-8") as f:
               services = json.load(f)
           domestic = set(services["domestic"])
@@ -244,9 +241,13 @@ jobs:
           domain_set_line_re = re.compile(r"^\.?[a-zA-Z0-9*_-]+(?:\.[a-zA-Z0-9*_-]+)*$")
           for u in sorted(domain_set_urls):
               try:
-                  body, _ = fetch_with_retry(u, method="GET", timeout=20)
-                  expected = {APPLE_RULES_URLS["direct_domain_set"]: domestic,
-                              APPLE_RULES_URLS["proxy_domain_set"]: overseas}.get(u)
+                  body, warn = fetch_text(u, timeout=20)
+                  if warn:
+                      warnings.append(warn)
+                  expected = {
+                      SHADOWROCKET_RULES_URLS["direct_domain_set"]: domestic,
+                      SHADOWROCKET_RULES_URLS["proxy_domain_set"]: overseas,
+                  }.get(u)
                   entries = {line.strip() for line in body.splitlines()}
                   for host in (domestic | overseas if expected is not None else ()):
                       labels = host.split(".")
@@ -268,11 +269,13 @@ jobs:
               except Exception as exc:
                   failures.append(str(exc))
 
-          # 2. Strict whitelist check for RULE-SET lists (AI.list allows URL-REGEX for Gemini login redirect, never IP/DOMAIN-REGEX)
+          # 2. Strict whitelist check for Shadowrocket RULE-SET lists (AI.list allows URL-REGEX, never IP/DOMAIN-REGEX)
           base_allowed = ("DOMAIN,", "DOMAIN-SUFFIX,", "DOMAIN-KEYWORD,")
           for u in sorted(rule_set_urls):
               try:
-                  body, _ = fetch_with_retry(u, method="GET", timeout=20)
+                  body, warn = fetch_text(u, timeout=20)
+                  if warn:
+                      warnings.append(warn)
                   allowed = base_allowed + (("URL-REGEX,",) if u.endswith("/AI.list") else ())
                   public_lists[u] = {s.strip() for s in body.splitlines() if s.strip() and not s.strip().startswith("#")}
                   valid_lines = 0
@@ -291,14 +294,16 @@ jobs:
               except Exception as exc:
                   failures.append(str(exc))
 
-          failures.extend(audit_sizes(public_lists, APPLE_RULES_URLS))
+          failures.extend(audit_sizes(public_lists, SHADOWROCKET_RULES_URLS))
           if not failures:
               failures.extend(audit_profiles(public_lists, services))
 
-          # 3. Confirm ambiguous HEAD responses with bounded GET probes on the same URL.
+          # 3. Verify GeoX binaries with bounded GET fallback and secondary mirror confirmation on transient CDN errors
           for u in sorted(binary_urls):
               try:
-                  check_binary(u)
+                  warn = check_binary(u)
+                  if warn:
+                      warnings.append(warn)
               except Exception as exc:
                   failures.append(str(exc))
 
@@ -310,7 +315,7 @@ jobs:
           now_utc = datetime.datetime.now(datetime.timezone.utc)
           for repo in sorted(github_repos):
               try:
-                  raw, _ = fetch_with_retry(f"https://api.github.com/repos/{repo}", method="GET", timeout=15, headers=gh_headers)
+                  raw, _ = fetch_text(f"https://api.github.com/repos/{repo}", timeout=15, headers=gh_headers, allow_fallback=False)
                   info = json.loads(raw)
                   if info.get("archived"):
                       failures.append(f"Upstream GitHub repo is ARCHIVED (stopped updating): {repo}")
@@ -322,6 +327,9 @@ jobs:
                           failures.append(f"Upstream GitHub repo stale ({age_days}d since last push): {repo}")
               except Exception as exc:
                   failures.append(f"Failed to check upstream repo liveness for {repo}: {exc}")
+
+          for w_msg in warnings:
+              print(f"::warning title=Transient CDN Fallback::{w_msg}")
 
           gh_out = os.environ.get("GITHUB_OUTPUT", "").strip()
           if failures:
@@ -335,8 +343,8 @@ jobs:
 
           print(
               f"Verified {len(domain_set_urls)} DOMAIN-SETs + {len(rule_set_urls)} RULE-SETs + "
-              f"{len(binary_urls)} binary Geo/.srs assets + {len(github_repos)} active GitHub upstreams: "
-              "all HTTP 200, strict-whitelist clean & actively maintained!"
+              f"{len(binary_urls)} GeoX binary assets + {len(github_repos)} active GitHub upstreams "
+              f"({len(warnings)} transient CDN warning(s)): all strict-whitelist clean & actively maintained!"
           )
           EOF
 
@@ -367,21 +375,20 @@ jobs:
           if [ "${JOB_STATUS}" != "success" ] || [ "${BUILD_RESULT}" != "success" ] || [ "${HEALTH_OUTCOME}" != "success" ]; then
             DETAILS="${HEALTH_SUMMARY:-See workflow logs for full traceback.}"
             BODY=$(cat <<EOF
-          Automated daily rule check failed on $(date -u +'%Y-%m-%d %H:%M UTC').
+          Automated weekly rule check failed on $(date -u +'%Y-%m-%d %H:%M UTC').
 
           - **Job status:** \`${JOB_STATUS}\`
-          - **Build and native routing tests:** \`${BUILD_RESULT}\`
+          - **Build and Mihomo routing tests:** \`${BUILD_RESULT}\`
           - **Health check outcome:** \`${HEALTH_OUTCOME}\`
           - **Details:** ${DETAILS}
           - **Workflow run:** ${RUN_URL}
 
-          > To switch CDN mirror or replace a broken/archived upstream list, edit \`JSDELIVR_HOST\` or \`APPLE_RULES_URLS\` in \`scripts/build.py\`. This issue will automatically close once checks pass again.
+          > To switch CDN mirror or replace a broken/archived upstream list, edit \`JSDELIVR_HOST\` or \`SHADOWROCKET_RULES_URLS\` in \`scripts/build.py\`. This issue will automatically close once checks pass again.
           EOF
           )
             if [ -n "${EXISTING_NUM}" ]; then
-              # A repeated incident already has an issue and per-run diagnostics.
               if ! grep -Fqx -- "- **Details:** ${DETAILS}" <<< "${EXISTING_BODY}" ||
-                 ! grep -Fqx -- "- **Build and native routing tests:** \`${BUILD_RESULT}\`" <<< "${EXISTING_BODY}"; then
+                 ! grep -Fqx -- "- **Build and Mihomo routing tests:** \`${BUILD_RESULT}\`" <<< "${EXISTING_BODY}"; then
                 gh issue edit "${EXISTING_NUM}" --add-label "${ALERT_LABEL}" --body "${BODY}"
               fi
             else

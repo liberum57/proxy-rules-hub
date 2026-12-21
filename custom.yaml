@@ -1,19 +1,13 @@
 # ============================================================
 # proxy-rules-hub —— 唯一需要手动编辑的自定义规则源
-# 修改后本地运行 `python scripts/build.py` 或直接推到 GitHub，
-# GitHub Actions 会自动同步生成 7 大生态、9 份产物到 dist/ 目录：
-#   - dist/clash-verge/Script.js         (Clash Verge Rev / Mihomo Party / FlClash)
-#   - dist/mihomo/override.yaml          (OpenClash Meta / CMFA / 任意 Mihomo 内核)
-#   - dist/v2rayn/routing.json           (v2rayN / v2rayNG 路由)
-#   - dist/v2rayn/dns-xray.json          (v2rayN Xray DNS)
-#   - dist/v2rayn/dns-singbox.json       (v2rayN sing-box DNS)
-#   - dist/sing-box/route.json           (sing-box 1.12+ 完整 dns + route)
+# 修改后本地运行 `python -W error scripts/build.py` 或直接推到 GitHub，
+# GitHub Actions 会自动同步生成 3 端共 2 份配置产物与版本清单到 dist/：
+#   - dist/clash-verge/Script.js         (Clash Verge Rev / FlClash 共用脚本)
 #   - dist/shadowrocket/rules.conf       (Shadowrocket iOS 完整配置)
-#   - dist/surge/rules-snippet.conf      (Surge [Rule] 规则段)
-#   - dist/loon/rules-snippet.conf       (Loon [Rule] + [Remote Rule] 规则段)
+#   - dist/VERSION.md                    (各端版本与生效标记对照表)
 #
 # 优先级：custom.yaml (reject > proxy > direct) 高于 @cn 与所有上游规则！
-# ⚠️ 安全提示：此仓库仅存放纯分流规则，切勿写入任何节点密码、UUID 或机场订阅链接！
+# ⚠️ 安全提示：此仓库仅存放纯分流规则，切勿写入任何节点密码、UUID、机场订阅链接或 PAT！
 # ============================================================
 
 # 强制直连的域名后缀（局域网/Captive 联网探测/国内小众视频 CDN 与 PCDN）

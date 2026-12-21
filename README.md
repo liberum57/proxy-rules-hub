@@ -1,125 +1,130 @@
 # proxy-rules-hub
 
-从一份 `custom.yaml` 生成 7 个生态的 9 份文件。每种客户端使用一套日常分流配置。
+面向三台主力设备的个人分流与防泄漏规则中心（单一私有仓库，零第三方依赖，零外部中转服务）：
 
-- **Clash Verge Rev / Mihomo Party / FlClash**（`dist/clash-verge/Script.js`）
-- **OpenClash (Meta) / Clash Meta for Android (CMFA) / 任意 Go Mihomo 内核**（`dist/mihomo/override.yaml`，不含闭源 Stash）
-- **v2rayN（PC Xray & sing-box 双内核） / v2rayNG（Android Xray 单内核）**（`dist/v2rayn/routing.json` + `dns-xray.json` + `dns-singbox.json`）
-- **sing-box 1.12+/1.14+ 原生客户端（iOS SFI / Android SFA / GUI.for.SingBox / 软路由）**（`dist/sing-box/route.json`）
-- **Shadowrocket（小火箭 iOS）**（`dist/shadowrocket/rules.conf`）
-- **Surge（iOS / macOS）**（`dist/surge/rules-snippet.conf`）
-- **Loon（iOS）**（`dist/loon/rules-snippet.conf`）
+- **Windows · Clash Verge Rev** & **Android · FlClash** 共用 `dist/clash-verge/Script.js`
+- **iPhone · Shadowrocket** 使用 `dist/shadowrocket/rules.conf`
+- **跨端版本核对清单**：`dist/VERSION.md`
+- **Windows AI 桌面端防火墙锁（可选常开）**：`tools/windows-ai-tun-guard/`
 
-## 三台主力设备如何持续更新
+核心原则：**机场只提供节点，个人分流规则始终优先**。无论新增、切换、刷新机场订阅或使用自建节点，规则、DNS、IPv6、防泄漏与策略组都由本仓库统一接管。
 
-| 设备 | 首次导入与日常刷新 |
-| --- | --- |
-| Windows · Clash Verge Rev | 将 `dist/clash-verge/Script.js` 保存为 Global Extend Script（全局扩展脚本）。使用 Rule（规则）和 TUN（虚拟网卡）。脚本设置 Mihomo 每 24 小时检查公开 Geo 数据。重新应用个人脚本后，在仓库根目录运行 `powershell.exe -NoProfile -File .\tools\Test-VergeScriptSync.ps1`，完整检查需要 Node.js。 |
-| Android · FlClash | 在 Scripts（脚本）导入同一份 JS，绑定正在使用的订阅。v0.9.5 的 Resources（资源）会覆盖脚本中的 Geo 设置，在这里开启 Auto Update（自动更新），间隔选 24 小时，GeoIP / GeoSite 选 MetaCubeX。保留规则模式和 VPN，关闭 Append System DNS（追加系统 DNS）。在 TUN 的 DNS Hijacking（DNS 劫持）覆写中同时设置 `any:53`、`tcp://any:53`。Android 需要断线期间也阻断直连时，使用系统 Always-on VPN（始终开启 VPN）和 Block connections without VPN（阻止未使用 VPN 的连接），再测试国内 App 与联网认证。 |
-| iPhone · Shadowrocket | 导入 `dist/shadowrocket/rules.conf` 后选 Use Config（使用配置），全局路由选 Config（配置）。在 Settings（设置）的配置更新中启用 Auto Background Update（自动后台更新），间隔选 1 天，并启用 GeoLite2 数据库更新和 iOS Background App Refresh（后台 App 刷新）。本地配置引用的公开规则集可刷新。首次使用时重新编译配置，检查规则集下载状态，再测试 Wi-Fi 与蜂窝切换。iOS 决定实际后台运行时间。 |
-
-个人规则保存在私有仓库。GitHub 在源码变更后构建产物，计划于每天新加坡时间 10:17 检查公开上游和真实内核的代表性分流。异常进入私有仓库的 Issue。客户端各自从上游拉取公开数据。以后修改 `custom.yaml` 或生成器时，比对文件头的 `rules-version`，重新导入变动的个人文件。已保存的本地脚本和配置由设备持有。
-
-规则仅对已进入 TUN / VPN 的流量生效。首次设置后分别打开一个国内视频、一个海外网站和一个 AI 服务，检查连接日志及浏览器看到的 IP、DNS、WebRTC 出口。FlClash 的最终配置还取决于 App 的覆写和分应用 VPN 范围。[FlClash 的配置合并](https://github.com/concord-net/FlClash/blob/v0.9.5/lib/common/task.dart) · [Shadowrocket 更新与规则说明](https://github.com/lowertop/Shadowrocket)
-
-## 自动检查与客户端差异
-
-每日任务会用 Mihomo 真实内核和公开 Geo 数据测试 65 个常用域名的路由与 DNS 策略，核对苹果端公开域名表，并重放 Shadowrocket、Surge、Loon 的纯域名规则顺序。检查 10 份上游文本表的条目数，变化超过基线的 35% 且相差超过 10 条时告警。确认合理后更新 `scripts/audit.py`。巡检不阻止客户端自行刷新。用固定版本和 SHA-256 校验的 sing-box、Xray 验证合成配置。Mihomo 使用两个回环代理模拟主节点故障和恢复，并验证 DNS 失败时的策略。Windows Guard 的模拟测试在推送和手动运行时执行。移动端系统权限、网络切换和应用自己的 DNS 需要真机核实。
-
-- 7 个生态都将核心海外服务指向统一代理。各端均显式拒绝 853，DNS 劫持、53 端口处理与 IPv6 取决于客户端。v2rayN/v2rayNG 共用路由不直接封禁全部 IPv6，Xray 使用 IPv4 DNS。Surge 与 Loon 产物仅包含规则段，需核对主配置中的解析器与代理组。
-- Verge 更新个人脚本后，点击 Profiles（订阅）中的 Reactivate Profile（重新激活订阅），无需更新节点。运行 `tools/Test-VergeScriptSync.ps1` 核对分组、Geo 自动更新、TUN、DNS 和路由。固定出口时直接选节点。私有脚本不通过公开链接下发。
-
-## 保护范围
-
-- 三端优先按已识别的域名分流，域名规则之后再判断目标 IP。海外登录和源码下载的少量例外集中在 `custom.yaml`。普通未知 HTTPS 域名在没有已知目标 IP 时默认代理；国内公网裸 IP 保留直连，供使用 HTTPDNS 或直接连接 CDN 的国内 App 使用。有国内目标 IP、却无匹配域名规则的流量也可能直连。每日回归用微信、支付宝、京东、淘宝、视频 CDN、高德以及海外登录和 API 等代表域名核对策略，Mihomo 同时核对 DNS 上游。
-- 日常分流允许国内域名、国内 IP 和私网直连。Mihomo 仅对私网及认证探测域名保留系统 DNS 例外。代理节点域名默认通过直连的纯 IP DoH 解析，解析方可见节点域名。
-- 主力 Mihomo 配置需要支持 `fake-ip-filter-mode: rule` 的内核。显式屏蔽域名得到空 DNS 应答；显式代理的子域名即使位于直连父域名之下，也保留 Fake-IP 映射，让后续连接按域名分流。本地节点同名时保留第一个名称，后续节点使用空闲编号。更换同名节点的订阅顺序后，复核 PROXY 所选出口。
-- Mihomo 的代理规则带拒绝兜底。三端优先拒绝进入普通分流的 TCP/UDP 853 和 53，已被 TUN 接管的 53 查询交给内部 DNS。应用强制使用外部专用解析器时可能报错。443 上的 DoH 随 HTTPS 连接分流。
-- 订阅下载、规则更新和系统自带服务需按客户端检查。使用 AI 桌面端时另见 [Windows Guard](tools/windows-ai-tun-guard/README.md)。
-- **自定义规则优先级最高**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 之前，已默认修复 `category-games@cn` 误伤 Steam 创意工坊（`steamusercontent.com`）、`apple@cn` 误伤 Apple Intelligence（`guzzoni.apple.com`、`configuration.ls.apple.com`），并预补未进上游的国内视频/PCDN 域（`nexusedgeio.com`、`bytevcloudapi.com`、`bytevcloudvod.com`、`byteicdn.com`）。
-- 公开规则源使用 MetaCubeX、Loyalsoldier 和 Repcz，由 jsDelivr 分发。每日巡检查格式、代表性域名和上游仓库状态。二进制文件的 HEAD 请求受限时，用同一地址的分段 GET 和普通 GET 复核，每次最多读取 256 字节。持续故障保留失败状态，相同告警不重复评论。
-
-> **⚠️ 安全约定**：本仓库保持 **Private（私有）**，**切勿写入任何节点密码、UUID 或机场订阅链接**。
+> **⚠️ 安全约定**：本仓库保持 **Private（私有）**，**严禁写入任何节点密码、UUID、机场订阅链接、私钥或 GitHub PAT**。
 
 ---
 
-## 目录结构
+## 一、如何一眼核对各设备是否已更新并生效
+
+每次运行 `scripts/build.py` 都会生成三项确定性版本标识（汇总在 [`dist/VERSION.md`](dist/VERSION.md)）：
+
+1. **`source-version`（8 位）**：来自 `custom.yaml`，三端完全一致；相同即表示个人自定义规则已同步。
+2. **`rules-version`（12 位）**：各自产物的内容哈希，位于文件第 2 行注释。
+3. **`active-marker`（运行态生效标记）**：写入客户端规则列表**第 3 条**（紧跟 `DST-PORT,853` 与 `DST-PORT,53`）：
+   - `DOMAIN,ver-<产物前8位>.src-<规则源8位>.rules.invalid,REJECT`
+   - 使用 RFC 2606 永久保留的 `.invalid` 域名，不产生任何外连或泄露；只要在客户端 `Rules（规则）` 页面看到最新的 `ver-xxxxxxxx.src-xxxxxxxx`，即证明**运行中的内核已实际加载生效**（而不仅是文件落盘）。
+
+---
+
+## 二、三端同步架构与操作指南
+
+> **手机端私仓鉴权准备（仅一次）**：在 GitHub `Settings（设置）→ Developer settings（开发者设置）→ Personal access tokens（个人访问令牌）→ Fine-grained tokens（细粒度令牌）` 生成一个**只读令牌**：
+> - `Repository access`：`Only select repositories` → 仅选 `liberum57/proxy-rules-hub`
+> - `Repository permissions`：仅 `Contents: Read-only`（其余全部 `No access`）
+> - 仅保存在密码管理器与手机客户端本地，**绝不写入仓库**。
+
+### 1. Windows · Clash Verge Rev（v2.6+）
+
+Verge 的 `Global Extend Script（全局扩展脚本）` 对所有订阅自动生效（换机场、刷订阅、用自建节点都无需重复配置），但客户端本身不支持远程 URL 拉取全局脚本，因此仓库内置了零后台任务的一键同步与回滚工具：
+
+- **一键从 GitHub 同步更新**：双击 `tools/Update-VergeScript.cmd`（或运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Sync-VergeScript.ps1`）
+  - 国内外均可用：TUN 开启时自动经当前代理拉取 GitHub；若关闭 TUN 且本地混合端口监听，自动回退通过 Verge 本地代理拉取。
+  - **失败保留旧版**：写入前自动校验 JS 语法、`main()` 关键安全规则与 `verge-mihomo.exe -t`，任何校验或网络失败都不会修改现有 `Script.js`。
+  - **自动备份**：更新前自动保存带版本号和时间戳的备份（保留最近 10 份）。
+  - 更新完成后，在 Verge 的 `Profiles（订阅）` 点一次 **`Reactivate Profile（重新激活订阅）`** 即可让运行中内核加载新规则。
+- **一键回滚**：双击 `tools/Rollback-VergeScript.cmd`（或 `Sync-VergeScript.ps1 -Action rollback`），校验并恢复上一版，再点 `Reactivate Profile（重新激活订阅）`。
+- **一键三方核对**：运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-VergeScriptSync.ps1`，同时核对仓库、本机 `profiles\Script.js`、运行 YAML DNS 与运行中 Mihomo 内核的 `active-marker` 和全部规则。
+- **Verge 关键开关**：`Rule（规则）` 模式、开启 `TUN Mode（虚拟网卡模式）`、`Strict Route（严格路由）`、`IPv6`、`Auto Launch（开机启动）`；关闭额外 `DNS Override（DNS 覆写）` 与 `System Proxy（系统代理）`。`PROXY` 多节点默认用 `故障转移`（按订阅顺序主备，120s 检查），另有 `最低延迟`（300s，50ms 容差），也可手选固定节点。
+
+### 2. Android · FlClash（v0.9.6+ / 推荐 v0.9.7+）
+
+FlClash v0.9.6+ 原生支持远程脚本 URL、Basic Auth 鉴权、自动走当前代理拉取、与资源同周期自动更新以及失败保留旧版：
+
+1. **首次导入远程脚本**：进入 `Tools（工具）→ Scripts（脚本）→ +（添加）→ Import URL（从 URL 导入）`，粘贴：
+   ```text
+   https://liberum57:<你的细粒度只读PAT>@raw.githubusercontent.com/liberum57/proxy-rules-hub/main/dist/clash-verge/Script.js
+   ```
+   FlClash 会自动把 URL 中的凭据转为 `Authorization: Basic` 请求头，且在开启代理时自动通过当前节点请求（国内外均可用）。
+2. **绑定脚本**：进入 `Profiles（配置）→ 当前订阅 → Extend（扩展）→ Script（脚本）`，选中刚导入的脚本并重新应用。以后刷新同一机场订阅会自动保留绑定；仅在**新增全新机场订阅**时点选一次已有脚本即可。
+3. **开启自动更新（Geo + 脚本同步）**：进入 `Tools（工具）→ Resources（资源）`，打开 `Auto Update（自动更新）`，将间隔设为 `24` 小时，确认 GeoIP / GeoSite 源为 `MetaCubeX`。
+4. **日常一键更新与回滚**：
+   - 一键更新全部资源与脚本：`Tools（工具）→ Resources（资源）→ Update（更新）`；或单独更新脚本：`Tools（工具）→ Scripts（脚本）→ 菜单 → Sync（同步）`（成功后自动重新应用，失败时保留旧脚本）。
+   - 回滚：在 GitHub 回退提交后点 `Sync（同步）`，或在脚本菜单的 `URL` 中将 `/main/` 临时改为指定提交哈希。
+5. **关键设置**：`Rule（规则）` 模式、开启 `VPN / TUN` 和 `IPv6`；在 `TUN → DNS Hijacking（DNS 劫持）` 覆写中同时配置 `any:53` 和 `tcp://any:53`；关闭 `Override DNS（覆写 DNS）` 和 `Append System DNS（追加系统 DNS）`；系统 `Private DNS（私人 DNS）` 设为 `Off（关闭）`。
+
+### 3. iPhone · Shadowrocket（小火箭）
+
+Shadowrocket 天然做到**节点与规则完全解耦**：所有机场订阅和自建节点都在 `Home（首页）` 添加，分流、DNS、IPv6 与防泄漏完全由 `Config（配置）` 中的 `rules.conf` 接管（切换/新增/刷新机场订阅均不影响规则，注意不要把机场 Clash 订阅当作配置文件导入）。
+
+- **方案 A（优先尝试 · 原生远程配置自动同步）**：
+  1. 在 Shadowrocket 处于已连接代理状态时，进入 `Config（配置）→ 右上角 +`，粘贴：
+     ```text
+     https://liberum57:<你的细粒度只读PAT>@raw.githubusercontent.com/liberum57/proxy-rules-hub/main/dist/shadowrocket/rules.conf
+     ```
+     点击 `Download（下载）`，然后点击该文件 → `Use Config（使用配置）`。
+  2. 进入 `Home（首页）→ Global Routing（全局路由）→ Config（配置）`。
+  3. 在 iOS `Settings（设置）→ General（通用）→ Background App Refresh（后台 App 刷新）` 开启 Shadowrocket；在 Shadowrocket `Settings（设置）→ Config（配置）` 开启 `Auto Background Update（自动后台更新）`（间隔 `1` 天），在 `GeoLite2 Database（GeoLite2 数据库）` 开启自动更新。
+  4. **一键更新**：点击 `Config（配置）` 中该配置文件 → `Update Config（更新配置）`（拉取最新配置与全部 8 份远程规则集；网络失败时原生保留旧版配置）。因文件内未硬编码无鉴权 `update-url`，更新时会沿用你的原始远程地址。
+- **方案 B（原生备选 · 零第三方服务）**：若某版本 iOS `NSURLSession` 对私有库 `raw.githubusercontent.com` 不预发送 Basic 认证导致下载报 `404`，可使用 iPhone 自带 **`Shortcuts（快捷指令）`** 建立一键拉取动作（无需第三方服务、零后台任务）：
+  1. `Get Contents of URL（获取 URL 内容）`：`https://api.github.com/repos/liberum57/proxy-rules-hub/contents/dist/shadowrocket/rules.conf`，请求头填 `Authorization: Bearer <你的细粒度只读PAT>` 与 `Accept: application/vnd.github.raw+json`（自动经当前小火箭节点请求）。
+  2. 判断返回文本包含 `[General]` 与 `FINAL,PROXY` 后（失败则中止，不覆盖旧配置），`Save File（存储文件）` 到 `iCloud Drive（iCloud 云盘）/Shadowrocket/rules.conf`。
+  3. 打开 Shadowrocket `Config（配置）→ iCloud / 本地文件 → Use Config（使用配置）` 生效。
+
+---
+
+## 三、核心隐私、安全与分流保护范围
+
+- **机场完全降级为节点提供者**：`Script.js` 覆盖机场 `proxy-groups`、`dns`、`rules`、`sniffer`、`tun`，清理 `hosts`、`rule-providers`、`sub-rules`、`listeners`、`tunnels`、`ebpf`、`routing-mark`、`interface-name`、`ntp`，强制 `allow-lan: false`；过滤流量/到期信息节点并避免同名节点冲突；空订阅时自动进入 fail-closed 阻断外网且不依赖 Geo 数据库。
+- **自定义规则最高优先级**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 与全部上游规则之前，保护 Steam 创意工坊、Apple Intelligence、海外登录/源码下载与国内视频 PCDN。
+- **DNS 与防泄漏**：全端纯 IP 加密 DoH（国内 `223.5.5.5` / `1.12.12.12`，海外 `1.1.1.1` / `8.8.8.8` 经代理），`dns.ipv6: false`，规则式 Fake-IP，显式拦截进入普通路由的 TCP/UDP 853 与 53，精准阻断海外 QUIC（UDP 443），`GEOIP,CN,DIRECT,no-resolve` 之后阻断剩余海外 IPv6（`::/0`），Mihomo 每条 `PROXY` 规则均配对同名 `REJECT` 防止不支持 UDP 的节点回落直连。
+- **Windows AI-TUN-Guard**：完整保留于 [`tools/windows-ai-tun-guard/`](tools/windows-ai-tun-guard/README.md)，通过受保护的 SYSTEM 副本与 Windows 防火墙锁定 AI 桌面端仅允许经 TUN 出站。
+
+---
+
+## 四、目录结构与自动化检查
 
 ```text
 proxy-rules-hub/
-├── custom.yaml                         # 唯一需要日常编辑的文件（自定义直连/代理/屏蔽域名）
-├── scripts/build.py                    # 零依赖构建脚本（内置域名清洗、CDN 单源常量 `JSDELIVR_HOST`）
-├── tests/test_rules.py                 # 离线 P0 防泄露、策略组、IPv6 顺序回归测试（零依赖）
-├── .github/workflows/build.yml         # CI 自动构建、每日上游巡检与私有 Issue 告警
-├── tools/windows-ai-tun-guard/         # （可选）Windows 4 大 AI 桌面软件单程序 TUN 防直连防火墙工具
+├── custom.yaml                         # 唯一日常编辑源（自定义直连/代理/屏蔽域名）
+├── scripts/
+│   ├── build.py                        # 零依赖构建脚本（生成 JS、CONF 与 VERSION.md）
+│   └── audit.py                        # 上游 8 份列表与 4 份 GeoX 资产巡检（含瞬时 CDN 跨源防误报）
+├── tests/                              # P0 防泄露、版本标记、工具回滚、Guard 与真实 Mihomo 内核回归测试
+├── .github/workflows/build.yml         # Push/PR 自动构建测试与敏感凭据扫描；每周一上游巡检
+├── tools/
+│   ├── Sync-VergeScript.ps1            # Windows Verge 一键从 GitHub 同步、校验、备份与回滚
+│   ├── Update-VergeScript.cmd          # 双击一键更新 Verge 全局脚本
+│   ├── Rollback-VergeScript.cmd        # 双击一键回滚 Verge 全局脚本
+│   ├── Test-VergeScriptSync.ps1        # 三方只读核验（仓库 vs 本机脚本 vs 运行中 Mihomo 内核）
+│   ├── verge-runtime.cjs               # Verge 运行态 YAML 规则与 DNS 精确比对器
+│   └── windows-ai-tun-guard/           # Windows AI 桌面端防直连防火墙工具
 └── dist/
-    ├── clash-verge/Script.js           # Clash Verge Rev / Mihomo Party / FlClash 全局脚本
-    ├── mihomo/override.yaml            # OpenClash (Meta) / CMFA / Mihomo 纯 YAML 覆写
-    ├── v2rayn/
-    │   ├── routing.json                # v2rayN / v2rayNG 剪贴板一键导入路由（无 port 0-65535 陷阱）
-    │   ├── dns-xray.json               # v2rayN Xray 分流 DNS（国内 223.5.5.5 + 1.12.12.12 / 海外 1.1.1.1 + 8.8.8.8 全双活）
-    │   └── dns-singbox.json            # v2rayN sing-box 1.12+ 分流 DNS
-    ├── sing-box/route.json             # sing-box 1.12+/1.14+ 完整 dns + route + .srs
-    ├── shadowrocket/rules.conf         # Shadowrocket（小火箭 iOS）完整配置
-    ├── surge/rules-snippet.conf        # Surge 专用 [Rule] 规则段
-    └── loon/rules-snippet.conf         # Loon 专用 [Rule] + [Remote Rule] 规则段
+    ├── clash-verge/Script.js           # Clash Verge Rev / FlClash 共用脚本
+    ├── shadowrocket/rules.conf         # Shadowrocket 完整配置
+    └── VERSION.md                      # 三端版本与生效标记对照表
 ```
 
----
+### GitHub Actions 检查说明
 
-## 各端首次配置指南（按客户端选择）
-
-### 1. Clash Verge Rev / Mihomo Party / FlClash
-
-Windows 的 TUN 开关由 Clash Verge 管理，Android 的 VPN 连接由 FlClash 和系统管理。未接管开关的脚本宿主默认请求启用 TUN，仍需内核支持和系统权限。独立的 YAML 覆写模板只负责规则与 DNS，TUN 由主配置管理。Shadowrocket 使用自己的 VPN 和 CONF 配置。
-
-Verge 2.6 会对脚本的映射重新排序。脚本在 Verge 宿主内用 Mihomo 支持的大小写前缀固定 GeoSite 的 DNS 优先级。保留脚本中的大小写，其他客户端沿用原来的策略格式。升级 Verge 后运行同步检查，确认界面开关和 DNS 顺序仍按预期生效。
-
-1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
-2. 在 FlClash 的 Scripts（脚本）里绑定 `Script.js`。两端使用 Rule（规则）模式，开启 TUN（虚拟网卡）和 IPv6，关闭额外 DNS 上游覆写。Windows 开启 Strict Route（严格路由）。Android 的系统 VPN 和 DNS 劫持设置见上表。Global（全局）模式会跳过域名、IP 和端口规则。
-3. 在 Proxies（代理）中给 `PROXY` 选择“故障转移”。海外网站、AI 与登录共用一个出口。多节点或有提供者时，首选“故障转移”，按订阅顺序选可用节点，每 120 秒按需检查。另有“最低延迟”每 300 秒按需测速，容差 50 毫秒。两组都用 HTTPS 204 测试，可手选固定节点。客户端可能记住旧选择。备选节点也应可信，切换会影响新连接，正在进行的会话可能需要重连。空组拒绝，脚本能识别的空订阅仅放行私网 IP。内核的 GLOBAL 用于全局模式。
-4. 订阅自带的 DNS、ECS、hosts、额外监听器和路由排除不再继承。依赖私有解析的节点需单独在可信本地配置中指定准确的节点地址，避免通配映射。检查 Runtime Config（运行配置）是否仍被客户端二次覆写，确认 TUN、DNS 劫持、路由排除与最后两条规则。
-5. 修改后运行 `python -W error scripts/build.py` 和 `python -m unittest discover -s tests -v`。测试自动检测 Node、Windows PowerShell、Mihomo 和本地 Geo 数据。可通过 `MIHOMO_BIN`、`MIHOMO_DATA` 指定内核和数据目录。真实内核测试只使用临时目录、模拟配置和回环地址。
-
-### 2. OpenClash (Meta) / CMFA 静态覆写
-
-1. 用 `dist/mihomo/override.yaml` 替换整个 DNS 与规则段，移除旧模板增加的 `AI 专用` 组。主配置必须保留 `PROXY`，设为 `empty-fallback: REJECT` 且移除直连选项。避免重复同名组。静态模板无法清洗主配置中的节点、hosts、监听器和 TUN 排除项，请手工检查。
-2. 在客户端开启 TUN（虚拟网卡）、Strict Route（严格路由）、IPv6 和 TCP/UDP 53 劫持。静态覆写不接管 TUN。使用支持 `empty-fallback` 和规则式 Fake-IP 的内核。
-
-### 3. v2rayN（PC 双内核）与 v2rayNG（Android Xray 单内核）
-- **PC 端 v2rayN**：
-  1. **Geo 与自动更新**：在设置中将 `geosite.dat` / `geoip.dat` 与 sing-box 规则集源指向 **`MetaCubeX/meta-rules-dat`**，**开启自动更新 Geo 文件**并手动更新一次。
-  2. **导入路由**：复制 `dist/v2rayn/routing.json` → **设置 → 路由设置** → 新建规则集 → **从剪贴板导入规则** → 设为活动路由（Xray 的 Domain Strategy（域名策略）选 `AsIs`，避免未知域名为了 IP 分流触发解析。保留首个出站为代理，国内裸 IP 仍参与 GeoIP 匹配）。
-  3. **导入 DNS（必做）**：打开 **设置 → DNS 设置**，把 `dist/v2rayn/dns-xray.json` 贴进 Xray DNS、把 `dist/v2rayn/dns-singbox.json` 贴进 sing-box DNS（`dns-singbox.json` 已严格按 v2rayN `Rule4Sbox` 强类型使用数值 `query_type: [65, 64]` 与数组 `rule_set`）。
-     - **⚠️ TUN 模式必看**：v2rayN 区分 **普通 DNS（NormalDNS）** 与 **TUN DNS（TunDNS）** 两个输入框；若开启 TUN 模式，请务必在 **TUN DNS** 栏也同步粘贴对应 JSON，否则会回退到内置默认 DNS。
-     - **⚠️ 代理节点域名引导提示**：v2rayN 会把当前节点域名追加到自定义 Xray DNS 列表末尾，若你的代理节点自身使用了会命中 `geosite:geolocation-!cn` 或 `geosite:gfw` 的域名（不仅是 `*.workers.dev`，也包括 `*.cloudflare.com`、`*.amazonaws.com`、`*.duckdns.org`、`*.azure.com` 等），会被前段 `finalQuery: true` 截断引发引导死锁，请在 v2rayN 的 `hosts` 中预填节点 IP。
-- **Android 端 v2rayNG**（仅支持 Xray 单内核，无自定义 JSON DNS 贴入框）：
-  1. 在 v2rayNG **设置 → 自定义规则 / 资产文件** 中更新为 `MetaCubeX/meta-rules-dat` 的 `geosite.dat` / `geoip.dat`，剪贴板导入 `dist/v2rayn/routing.json`。
-  2. 在 v2rayNG 设置中将 **远程 DNS** 设为 `https://1.1.1.1/dns-query`、**国内 DNS** 设为 `https+local://223.5.5.5/dns-query`。
-
-### 4. sing-box 1.12+/1.14+ 原生客户端（iOS SFI / Android SFA / GUI.for.SingBox / 软路由）
-- `dist/sing-box/route.json` 包含 `dns` 和 `route`。未知域名默认转代理，不为匹配国内地址主动 resolve。配置细节（无 `detour: "direct"` 崩溃、无废弃 `download_detour` / `independent_cache` 字段、数值 `[65, 64]` 屏蔽 HTTPS/SVCB、精准 `protocol: "quic"` 拦截不伤 DTLS SSL-VPN）。
-- 直接合入你的主配置并确保 `outbounds` 含 `"proxy"` 和 `"direct"` 即可（若你的代理节点自身使用被墙/污染域名，建议在节点或 hosts 预填其 IP）。
-- **版本与出站提示**：请将 `"proxy"` 放在主配置 `outbounds` **首位**以确保远程 `.srs` 默认经代理拉取；若使用 **sing-box 1.14+**，可在主配置增加顶层 `http_clients` 并在 `route` 中设置 `default_http_client`（1.14 已废弃隐式默认客户端，计划 1.16 移除）。另 sing-box DNS 当前采用单主 DoH（`1.1.1.1` / `223.5.5.5`）无多上游竞速。
-
-### 5. Shadowrocket（小火箭 iOS）
-- 在 Config（配置）导入 `dist/shadowrocket/rules.conf` 并点 Use Config（使用配置）。首页将 Global Routing（全局路由）设为 Config（配置），手选可信的海外出口。
-- 网站主备 DoH 均带 `#proxy`。不要另加系统 DNS 覆写。开启 On Demand（按需连接），在 Wi-Fi 和蜂窝网络间切换后核对重连、DNS 和 IPv6。按需重连无法保证 VPN 断开时阻止所有连接，旧版 `bypass-system` 参数在新版本上可能不生效。
-
-### 6. Surge（iOS / macOS）与 Loon（iOS）
-- **Surge**：将 `dist/surge/rules-snippet.conf` 替换进配置的 `[Rule]` 区（已含海外 IPv6/QUIC 兜底与 `FINAL,PROXY,dns-failed`；请同时在 Surge 5 `[General]` 开启 `block-quic = all-proxy`、`ipv6 = true`、`dns-server = 223.5.5.5, 119.29.29.29` 与 **`encrypted-dns-server = https://223.5.5.5/dns-query, https://1.12.12.12/dns-query`**）。
-- **Loon**：将 `dist/loon/rules-snippet.conf` 分别粘贴进配置的 `[Rule]` 与 `[Remote Rule]` 区（完全符合 Loon 原生语法，无 `DOMAIN-SET`），并按文件顶部注释在 Loon 3.1.7+ `[General]` 中同步配置 `hijack-dns = *:53`、纯 IP DoH、`ipv6 = true` 与 `disable-stun = true`；如需屏蔽 QUIC，请在 `[Proxy]` / `[Remote Proxy]` 节点或订阅参数中添加 `block-quic=true`。
-
-> 内容更新时比对 `rules-version`，重新应用 Verge 全局脚本、FlClash 已绑定脚本和 Shadowrocket 已选用配置。Windows 可从仓库根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-VergeScriptSync.ps1`。它比较仓库与本机全局脚本、运行 YAML 和生产内核的规则，并检查 TUN、严格路由和 DNS 劫持。Verge 未启动时可加 `-FilesOnly` 只比较全局脚本。节点订阅和 Geo 数据的自动更新各自独立。
+- **Push / PR 到 `main`**：执行敏感凭据扫描、`build.py` 零警告构建、Windows Guard 离线测试、JS 语法检查与真实 Mihomo 内核路由/DNS/故障转移/UDP 防回落回归测试；直接推送修改 `custom.yaml` 时自动重建并提交 `dist/`。
+- **每周一（新加坡时间 10:17）与手动触发**：仅巡检实际使用的 8 份 Shadowrocket 列表、4 份 GeoX 二进制与 3 个上游 GitHub 仓库（规则白名单、65 个代表性域名分流、条目数基线与仓库活跃度）。遇到 `cdn.jsdelivr.net` 瞬时 403/5xx 时先跨源复核并记为警告，避免误报邮件；仅在 404、规则越权、分流异常、仓库归档或跨源持续不可达时报错并维护单一去重告警 Issue。
 
 ---
 
-## 长期运维排障速查（未来几年需要维护时看这里）
+## 五、长期维护速查
 
-| 场景 / 告警现象 | 处理方式 | 需要改的文件 |
-| --- | --- | --- |
-| 某国内 App（如短剧/视频 PCDN）个别资源误走代理 | 看客户端日志找到漏网域名，加进 `direct_domains`，推送后 CI 自动同步全部 7 端 | 仅 `custom.yaml` |
-| 某海外/AI 新服务误走直连 | 加进 `proxy_domains`，推送后 CI 自动同步全部 7 端 | 仅 `custom.yaml` |
-| 收到 `[Alert] Proxy Rules Upstream Check Failed`（某 CDN 抖动或上游改路径） | 换 CDN 镜像只改第 1 处 `JSDELIVR_HOST`；换单条规则链接改 `APPLE_RULES_URLS` / `SINGBOX_SRS_URLS` / `GEOX_URLS` | 仅 `scripts/build.py` 顶部常量 |
-| 本地修改后自检 | `python scripts/build.py && python -m unittest discover -s tests -v` | 零外部依赖 |
-| Python / Actions 大版本到期（2030 年后） | 升级 `python-version` 与 `actions/*@v*` | `.github/workflows/build.yml` |
+| 场景 | 处理方式 |
+| --- | --- |
+| 新增/修改直连、代理或屏蔽域名 | 只改 `custom.yaml`（本地运行 `python -W error scripts/build.py && python -m unittest discover -s tests -v`，或直接在 GitHub 网页/App 提交由 CI 自动构建） |
+| 核对三端是否同步生效 | 对照 `dist/VERSION.md` 与各端规则列表第 3 条 `ver-xxxxxxxx.src-xxxxxxxx.rules.invalid` |
+| 切换上游 CDN 镜像或单条列表 | 仅改 `scripts/build.py` 顶部的 `JSDELIVR_HOST` / `GEOX_URLS` / `SHADOWROCKET_RULES_URLS` |
+| 手机端只读 PAT 到期轮换 | 在 GitHub 重新生成只读 Fine-grained PAT，更新 FlClash 脚本 URL 与 Shadowrocket 远程配置/快捷指令中的令牌 |

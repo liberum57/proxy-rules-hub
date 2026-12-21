@@ -64,10 +64,6 @@ class RealCoreTests(unittest.TestCase):
                 out["geox-url"] = {key: "http://127.0.0.1:9/" + key for key in out["geox-url"]}
                 # -t validates the full TUN block without activating it.
                 check(json.dumps(out, ensure_ascii=False))
-            yaml = (ROOT / "dist/mihomo" / "override.yaml").read_text("utf8")
-            yaml = yaml.replace("geo-auto-update: true", "geo-auto-update: false")
-            yaml = yaml.replace("https://cdn.jsdelivr.net/", "http://127.0.0.1:9/")
-            check(yaml + "proxies: " + json.dumps([dict(HOST, name="PROXY")]) + "\n")
 
     def test_empty_subscription_without_geodata(self):
         out, = generate([{"rules": ["MATCH,DIRECT"]}])
@@ -264,12 +260,14 @@ class RealCoreTests(unittest.TestCase):
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
         cases = [(host, label) for category, label in (("domestic", "DOMESTIC"), ("overseas", "OVERSEAS"), ("ai", "OVERSEAS"))
                  for host in services[category]]
+        meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))
+        marker_host = meta["active_marker"].split(",")[1]
         cases.extend([("steamusercontent.com", "OVERSEAS"), ("router.lan", "REJECT"), ("printer.lan", "DOMESTIC"),
-                      ("unlisted-host.route-audit-sample.com", "OVERSEAS")])
+                      (marker_host, "REJECT"), ("unlisted-host.route-audit-sample.com", "OVERSEAS")])
         # Every label terminates in REJECT. Observe the full decision with the
         # actual Geo databases, without sending application traffic outside.
         labels = {"PROXY": "OVERSEAS", "DIRECT": "DOMESTIC"}
-        rules = [",".join(labels.get(p, p) for p in r.split(",")) for r in build.mihomo_rules(cfg)]
+        rules = [",".join(labels.get(p, p) for p in r.split(",")) for r in build.mihomo_rules(cfg, marker_domain=marker_host)]
         groups = [{"name": n, "type": "select", "proxies": ["REJECT"]} for n in labels.values()]
         with tempfile.TemporaryDirectory() as td:
             for name in ("geosite.dat", "geoip.dat"):

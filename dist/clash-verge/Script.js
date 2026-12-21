@@ -1,6 +1,10 @@
-// Clash Verge Rev / Mihomo Party / FlClash · 日常分流
-// rules-version: 3f414499a07a
+// Clash Verge Rev / FlClash · 日常分流
+// rules-version: 86499d9240e6 | source-version: 6fc0ed6d
+// active-marker: DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
+const RULES_VERSION = "86499d9240e6";
+const SOURCE_VERSION = "6fc0ed6d";
+const ACTIVE_MARKER = "ver-86499d92.src-6fc0ed6d.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -75,7 +79,7 @@ function main(config, profileName) {
     console.warn("订阅无有效节点，已阻止外网。请检查订阅。");
   }
 
-  // 2. 自适应构建极简策略组（1 节点 / 2+ 自建节点 / 多地区含港俄机场 / proxy-providers 订阅）
+  // 2. 自适应构建极简策略组（1 节点 / 2+ 自建节点 / 多地区机场 / proxy-providers 订阅）
   const proxyGroups = [];
   const hasProviders = providerNames.length > 0;
   const hasMultipleNodes = realProxyNames.length > 1 || hasProviders;
@@ -118,7 +122,7 @@ function main(config, profileName) {
 
   // 显式定义 GLOBAL 策略组（位于所有自定义组之后）：
   // 1) 将 PROXY 置顶且不含 DIRECT，解决切到 Global（全局）模式时 Mihomo 默认把 DIRECT 排第一导致全局直连的问题；
-  // 2) 按顺序列出全部自定义策略组与真实节点/provider，确保 Clash Verge Rev / MetaCubeXD 等面板完整展示且排序稳定。
+  // 2) 按顺序列出全部自定义策略组与真实节点/provider，确保 Clash Verge Rev / FlClash 面板完整展示且排序稳定。
   const globalGroupProxies = proxyGroups.map(function (g) {
     return g.name;
   });
@@ -193,8 +197,8 @@ function main(config, profileName) {
   tunConfig["dns-hijack"] = ["any:53", "tcp://any:53"];
   config["tun"] = tunConfig;
 
-  // 订阅不能指定引导 DNS、ECS、hosts 或旁路入站。私有节点请在可信本地配置中单独设置。
-  ["hosts", "rule-providers", "sub-rules", "listeners", "tunnels"].forEach(function (k) {
+  // 机场只提供节点：清理订阅注入的 hosts、规则、旁路入站、网卡绑定与 NTP，不继承机场规则与 DNS。
+  ["hosts", "rule-providers", "sub-rules", "listeners", "tunnels", "ebpf", "routing-mark", "interface-name", "ntp"].forEach(function (k) {
     delete config[k];
   });
   config["allow-lan"] = false;
@@ -455,6 +459,7 @@ function main(config, profileName) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
+    "DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
@@ -482,6 +487,7 @@ function main(config, profileName) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
+    "DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",
@@ -566,6 +572,16 @@ function main(config, profileName) {
     "MATCH,PROXY",
     "MATCH,REJECT"
   ];
+  }
+  if (isVerge && typeof console !== "undefined" && typeof console.log === "function") {
+    console.log(
+      "[proxy-rules-hub] active rules-version=" + RULES_VERSION +
+      " source=" + SOURCE_VERSION +
+      " marker=" + ACTIVE_MARKER +
+      " mode=" + (empty ? "empty" : "daily") +
+      " nodes=" + realProxyNames.length +
+      " providers=" + providerNames.length
+    );
   }
   return config;
 }
