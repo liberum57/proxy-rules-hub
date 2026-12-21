@@ -32,7 +32,8 @@ class ReleaseTests(TestCase):
     @mock.patch("health.audit_sizes", return_value=[])
     def test_noisy_download_is_rechecked_and_persistent_failure_recorded(self, sizes, profiles, api):
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-        def fake(item, primary_only=False):
+        # Primary CDN flaked while fallback mirror succeeded -> waits 4 consecutive days before alerting once.
+        def fake_mirror_ok(item, primary_only=False):
             name, _ = item
             if name == "geoip":
                 if primary_only:
@@ -43,16 +44,38 @@ class ReleaseTests(TestCase):
             if name == "direct_domain_set":
                 return set(services["domestic"]), None
             return set(services["overseas"] + services["ai"]), None
-        with mock.patch("health.probe", side_effect=fake):
-            for previous, status, label in [(set(), 0, "geoip"), ({"geoip"}, 1, "ongoing-geoip"),
-                                            ({"ongoing-geoip"}, 0, "ongoing-geoip"), ({"other"}, 0, "geoip")]:
+        with mock.patch("health.probe", side_effect=fake_mirror_ok):
+            for previous, status, label in [
+                (set(), 0, "geoip"),
+                ({"geoip"}, 0, "geoip#2"),
+                ({"geoip#2"}, 0, "geoip#3"),
+                ({"geoip#3"}, 1, "ongoing-geoip"),
+                ({"ongoing-geoip"}, 0, "ongoing-geoip"),
+                ({"other"}, 0, "geoip"),
+            ]:
                 out = io.StringIO()
                 with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
                         mock.patch("health.previous_warnings", return_value=previous), \
                         contextlib.redirect_stdout(out):
                     self.assertEqual(health.run(), status)
                 self.assertIn("::warning title=Resource unavailable::" + label, out.getvalue())
-        self.assertEqual(profiles.call_count, 4)
+        self.assertEqual(profiles.call_count, 6)
+
+        # Total outage (primary + all fallback mirrors fail) -> alerts on day 2 once, then silences.
+        def fake_all_dead(item, primary_only=False):
+            name, _ = item
+            if name == "geoip":
+                raise TimeoutError()
+            return fake_mirror_ok(item, primary_only=primary_only)
+        with mock.patch("health.probe", side_effect=fake_all_dead):
+            for previous, status, label in [(set(), 0, "geoip"), ({"geoip"}, 1, "ongoing-geoip"),
+                                            ({"ongoing-geoip"}, 0, "ongoing-geoip")]:
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
+                        mock.patch("health.previous_warnings", return_value=previous), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(health.run(), status)
+                self.assertIn("::warning title=Resource unavailable::" + label, out.getvalue())
 
     @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
     def test_only_actionable_failures_trigger_notifications(self):
@@ -62,6 +85,9 @@ class ReleaseTests(TestCase):
             with mock.patch("health.previous_warnings", return_value={"ongoing-geoip"}):
                 self.assertEqual(health.report("audit", ["invalid TLS"], {"geoip"}), 1)
                 self.assertEqual(health.report("audit", [], {"geosite"}), 0)
+            # CI-only test binary timeout (threshold 0) warns without failing scheduled runs.
+            with mock.patch("health.previous_warnings", return_value={"mihomo"}):
+                self.assertEqual(health.report("audit", [], {"mihomo"}, thresholds={"mihomo": 0}), 0)
 
     @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_RUN_ID="10")
     @mock.patch("health.api")

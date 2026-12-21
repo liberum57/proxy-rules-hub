@@ -39,8 +39,23 @@ def previous_warnings(job_name="upstream-health"):
     return set()
 
 
-def report(summary, failed, degraded, job_name="upstream-health", notes=()):
+def parse_streak(previous, name):
+    """Return (already_alerted, consecutive_count) from previous check-run annotations."""
+    if "ongoing-" + name in previous:
+        return True, 0
+    if name in previous:
+        return False, 1
+    prefix = name + "#"
+    best = 0
+    for token in previous:
+        if token.startswith(prefix) and token[len(prefix):].isdigit():
+            best = max(best, int(token[len(prefix):]))
+    return False, best
+
+
+def report(summary, failed, degraded, job_name="upstream-health", notes=(), thresholds=None):
     # State lives in the previous scheduled run, not a second notification channel.
+    thresholds = thresholds or {}
     previous = set()
     if degraded:
         try:
@@ -49,13 +64,23 @@ def report(summary, failed, degraded, job_name="upstream-health", notes=()):
             print("::warning::No previous check available. Retaining this run's observations.")
     newly_persistent = []
     for name in sorted(degraded):
-        confirmed = name in previous or "ongoing-" + name in previous
-        marker = ("ongoing-" if confirmed else "") + name
-        print(f"::warning title=Resource unavailable::{marker}")
-        if name in previous:
-            newly_persistent.append(name)
+        limit = thresholds.get(name, 2)
+        if limit <= 0:
+            print(f"::warning title=Resource unavailable::{name}")
+            continue
+        ongoing, prev_count = parse_streak(previous, name)
+        if ongoing:
+            print(f"::warning title=Resource unavailable::ongoing-{name}")
+            continue
+        count = prev_count + 1
+        if count >= limit:
+            print(f"::warning title=Resource unavailable::ongoing-{name}")
+            newly_persistent.append(f"{name} ({count}d)")
+        else:
+            token = name if count == 1 else f"{name}#{count}"
+            print(f"::warning title=Resource unavailable::{token}")
     if newly_persistent:
-        failed.append("Required resource unavailable in two daily checks: " + ", ".join(newly_persistent))
+        failed.append("Required resource persistently unavailable across daily checks: " + ", ".join(newly_persistent))
     for note in notes:
         print("::warning::" + note)
     print(summary)
@@ -106,7 +131,7 @@ def run():
     repos = {re.search(r"/gh/([^/]+/[^/@]+)@", u).group(1) for u in resources.values()}
     if len(repos) < 3:
         raise ValueError("Missing upstream repositories")
-    public, retry, failed, degraded, notes = {}, [], [], set(), []
+    public, retry, failed, degraded, thresholds, notes = {}, [], [], set(), {}, []
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures = {pool.submit(probe, item): item for item in resources.items()}
         for job in concurrent.futures.as_completed(futures):
@@ -116,16 +141,17 @@ def run():
                 if entries:
                     public[url] = entries
                 if warning:
-                    retry.append((name, url))
+                    # Fallback mirror verified healthy; only primary CDN had a transient error.
+                    retry.append((name, url, True))
             except TimeoutError:
-                retry.append((name, url))
+                # Primary and all fallback mirrors timed out / errored transiently.
+                retry.append((name, url, False))
             except Exception as exc:
                 failed.append(f"{name}: {exc}")
         # Recheck the actual client URL after the other downloads finish.
-        for item in retry:
-            name, url = item
+        for name, url, mirror_ok in retry:
             try:
-                entries, _ = probe(item, primary_only=True)
+                entries, _ = probe((name, url), primary_only=True)
                 if entries:
                     public[url] = entries
             except TimeoutError:
@@ -133,6 +159,9 @@ def run():
                     notes.append(f"Optional Geo database unavailable: {name}")
                 else:
                     degraded.add(name)
+                    # Total outage across all mirrors alerts on day 2; primary-only CDN WAF flake
+                    # while fallback mirrors are healthy waits until 4 consecutive days.
+                    thresholds[name] = 4 if mirror_ok else 2
             except Exception as exc:
                 failed.append(f"{name}: {exc}")
     for repo in sorted(repos):
@@ -160,12 +189,15 @@ def run():
         print("Domain audit incomplete. Not all lists could be fetched.")
     summary = (f"{len(public)}/8 lists, {sum(map(len, services.values())) if len(public) == 8 else 0} domains, "
                f"4 GeoX targets, {len(repos)} upstreams. Degraded: {', '.join(sorted(degraded)) or 'none'}.")
-    return report(summary, failed, degraded, notes=notes)
+    return report(summary, failed, degraded, notes=notes, thresholds=thresholds)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--unavailable"]:
-        missing = set(os.environ["UNAVAILABLE"].split(","))
+        missing = {m.strip() for m in os.environ["UNAVAILABLE"].split(",") if m.strip()}
+        # CI-only Mihomo binary timeout does not affect user devices (warn-only on scheduled runs);
+        # GeoIP/GeoSite outages still alert on the second consecutive daily check.
+        thresholds = {"mihomo": 0}
         sys.exit(report("Incomplete native tests. Missing " + ", ".join(sorted(missing)),
-                        [], missing, job_name="daily-build"))
+                        [], missing, job_name="daily-build", thresholds=thresholds))
     sys.exit(run())
