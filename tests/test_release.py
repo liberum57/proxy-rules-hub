@@ -1,3 +1,4 @@
+import urllib.error
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import io
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import audit
 import check_public
 import ci_assets
 import health
@@ -46,12 +48,12 @@ class ReleaseTests(TestCase):
             return set(services["overseas"] + services["ai"]), None
         with mock.patch("health.probe", side_effect=fake_mirror_ok):
             for previous, status, label in [
-                (set(), 0, "geoip"),
-                ({"geoip"}, 0, "geoip#2"),
-                ({"geoip#2"}, 0, "geoip#3"),
-                ({"geoip#3"}, 1, "ongoing-geoip"),
-                ({"ongoing-geoip"}, 0, "ongoing-geoip"),
-                ({"other"}, 0, "geoip"),
+                (set(), 0, "cdn-geoip"),
+                ({"cdn-geoip"}, 0, "cdn-geoip#2"),
+                ({"cdn-geoip#2"}, 0, "cdn-geoip#3"),
+                ({"cdn-geoip#3"}, 1, "ongoing-cdn-geoip"),
+                ({"ongoing-cdn-geoip"}, 0, "ongoing-cdn-geoip"),
+                ({"other"}, 0, "cdn-geoip"),
             ]:
                 out = io.StringIO()
                 with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
@@ -68,8 +70,10 @@ class ReleaseTests(TestCase):
                 raise TimeoutError()
             return fake_mirror_ok(item, primary_only=primary_only)
         with mock.patch("health.probe", side_effect=fake_all_dead):
-            for previous, status, label in [(set(), 0, "geoip"), ({"geoip"}, 1, "ongoing-geoip"),
-                                            ({"ongoing-geoip"}, 0, "ongoing-geoip")]:
+            for previous, status, label in [(set(), 0, "offline-geoip"),
+                                            ({"ongoing-cdn-geoip"}, 0, "offline-geoip"),
+                                            ({"cdn-geoip#3"}, 0, "offline-geoip"), ({"offline-geoip"}, 1, "ongoing-offline-geoip"),
+                                            ({"ongoing-offline-geoip"}, 0, "ongoing-offline-geoip")]:
                 out = io.StringIO()
                 with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
                         mock.patch("health.previous_warnings", return_value=previous), \
@@ -123,6 +127,26 @@ class ReleaseTests(TestCase):
             self.assertEqual(health.api("test"), {"ok": True})
             self.assertEqual(mock_open.call_count, 2)
 
+    @mock.patch("audit.time.sleep")
+    def test_mirror_404_still_tries_origin_and_bad_certificates_remain_fatal(self, sleep):
+        import ssl
+        url = health.GEOX_URLS["geoip"]
+        missing = urllib.error.HTTPError("https://example.invalid", 404, "missing", {}, None)
+        with mock.patch("audit._probe_binary_once", side_effect=[
+                TimeoutError(), TimeoutError(), TimeoutError(), missing, b"ok"]):
+            self.assertIn("raw.githubusercontent.com", audit.check_binary(url))
+        with mock.patch("ci_assets._probe_binary_once", side_effect=[
+                TimeoutError(), TimeoutError(), missing, b"ok"]):
+            self.assertEqual(ci_assets.download("geoip"), b"ok")
+        success = mock.MagicMock(status=200)
+        success.__enter__.return_value = success
+        success.read.return_value = b"example.invalid"
+        with mock.patch("audit.urllib.request.urlopen", side_effect=[TimeoutError(), missing, success]):
+            self.assertIn("raw.githubusercontent.com", audit.fetch_text(url, attempts=1)[1])
+        with mock.patch("audit.urllib.request.urlopen", side_effect=[TimeoutError(), ssl.SSLCertVerificationError()]):
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                audit.fetch_text(url, attempts=1)
+
     @mock.patch("ci_assets.time.sleep")
     @mock.patch("ci_assets._probe_binary_once")
     def test_asset_retry_and_integrity(self, get, sleep):
@@ -138,6 +162,69 @@ class ReleaseTests(TestCase):
             request.return_value.__enter__.return_value.read.return_value = b"corrupt"
             with self.assertRaisesRegex(ValueError, "digest"):
                 ci_assets.download_core("https://example.invalid/test.gz")
+
+    @mock.patch("ci_assets.time.sleep")
+    @mock.patch("ci_assets._probe_binary_once")
+    def test_ci_retries_html_without_accepting_bad_geo_or_digests(self, get, sleep):
+        page = audit.HtmlInterstitialError("interstitial")
+        get.side_effect = [page, page, b"verified"]
+        self.assertEqual(ci_assets.download("geoip"), b"verified")
+        self.assertIn("fastly.jsdelivr.net", get.call_args.args[0])
+        get.side_effect = page
+        with self.assertRaises(TimeoutError):
+            ci_assets.download("geoip")
+        get.side_effect = [page, ValueError("invalid DAT")]
+        with self.assertRaisesRegex(ValueError, "invalid DAT"):
+            ci_assets.download("geosite")
+
+    @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="", GITHUB_EVENT_NAME="schedule")
+    @mock.patch("health.api", return_value={"archived": False, "pushed_at": "2099-01-01T00:00:00Z"})
+    def test_missing_resources_notify_once_reset_and_never_hide_route_errors(self, api):
+        previous = set()
+        def probe(item, primary_only=False):
+            name, url = item
+            if name in missing:
+                cause = urllib.error.HTTPError(url, 404, "missing", {}, None)
+                raise RuntimeError("unavailable") from cause
+            return (None if name in health.GEOX_URLS else {"mock.invalid"}), None
+
+        both = {"private", "geoip"}
+        for missing, code in [(both, 1), (both, 0), (both, 0), (set(), 0), (both, 1)]:
+            buf = io.StringIO()
+            with mock.patch("health.previous_warnings", return_value=previous), \
+                    mock.patch("health.probe", side_effect=probe), \
+                    mock.patch("health.audit_profiles", return_value=[]), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(health.run(), code)
+            previous = {item for line in buf.getvalue().splitlines()
+                        if line.startswith("::warning title=Resource unavailable::")
+                        for item in line.split("::")[-1].split(",")}
+            self.assertEqual(previous, {"ongoing-missing-" + n for n in missing})
+        with mock.patch("health.previous_warnings", return_value=previous), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(health.report("audit", ["route mismatch"], {"missing-private"},
+                                           thresholds={"missing-private": 1}), 1)
+
+    @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule")
+    @mock.patch("health.api")
+    def test_multiple_incidents_in_one_annotation(self, api):
+        api.side_effect = [{"workflow_runs": [{"id": 1}]},
+                           {"jobs": [{"name": "upstream-health", "check_run_url": "checks/2"}]},
+                           [{"title": "Resource unavailable", "message": "ongoing-missing-geoip,cdn-ai#2"}]]
+        self.assertEqual(health.previous_warnings(), {"ongoing-missing-geoip", "cdn-ai#2"})
+
+    @mock.patch("ci_assets.download")
+    def test_scheduled_missing_asset_is_reported_but_push_stays_strict(self, download):
+        import tempfile
+        download.side_effect = urllib.error.HTTPError("https://test.invalid", 410, "gone", {}, None)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, RUNNER_TEMP=tmp,
+                GITHUB_EVENT_NAME="push", GITHUB_OUTPUT=tmp + "/output", GITHUB_ENV=tmp + "/env"):
+            with self.assertRaises(urllib.error.HTTPError):
+                ci_assets.prepare()
+            os.environ["GITHUB_EVENT_NAME"] = "schedule"
+            with contextlib.redirect_stdout(io.StringIO()):
+                ci_assets.prepare()
+            self.assertIn("missing-mihomo,missing-geoip,missing-geosite", (Path(tmp) / "output").read_text("utf8"))
+            self.assertNotIn("REQUIRE_MIHOMO_TESTS=1", (Path(tmp) / "env").read_text("utf8"))
 
     @mock.patch("ci_assets.download", side_effect=TimeoutError())
     def test_release_never_skips_native_coverage(self, download):

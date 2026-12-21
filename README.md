@@ -34,7 +34,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 1. 进入 `Network（网络）→ VPN`，**开启** `VPN`、`IPv6`、`DNS Hijacking（DNS 劫持）`，**关闭** `System Proxy（系统代理）`、`Allow Bypass（允许绕过）`。安卓系统 `Settings（设置）→ Private DNS（私人 DNS）` 设 `Off（关闭）`；敏感站点 Chrome 关 `Use secure DNS（使用安全 DNS）`。
 2. 进入 `Profiles（配置）→ 顶部盒子图标 Profile resources（配置资源）→ Script（脚本）`，导入或改 URL 为上面的 `main` 地址。
 3. 每个新机场或自建 YAML 配置长按一次，选 `Extend（扩展）→ Extend script（扩展脚本）` 绑定该脚本（有 `Apply now（立即应用）` 时点它）。原有配置更换节点、刷新订阅或修改脚本 URL 自动沿用绑定。
-4. 进入 `Tools（工具）→ Resources（资源）→ Auto update（自动更新）` 设 `24` 小时（机场订阅更新周期在订阅项另设）。
+4. 进入 `Tools（工具）→ Resources（资源）`，开启 `Auto update（自动更新）`，把 `Resource update interval（资源更新间隔）` 设为 `24` 小时（机场订阅更新周期在订阅项另设）。
 
 ## iPhone · Shadowrocket
 
@@ -67,5 +67,7 @@ python scripts/health.py
 ### 每日巡检和通知
 
 - 每天新加坡时间 10:17 计划运行（仅在 GitHub 云端 Linux Runner 执行，不含离线的 `guard-tests` Windows 云端作业；`guard-tests` 仅在推送、PR 与手动触发时运行）。检查 HEAD 隐私、生成一致性、真实 Mihomo 分流和 DNS、8 份列表、65 个代表域名、4 个 Geo 数据库及 3 个上游仓库。GitHub 可能延迟调度。
-- 真正的分流错误、证书与完整性错误、无效规则、核心功能回归立即标为失败。临时网络波动（含主 CDN 返回 200 HTML 拦截页）自动重试并跨源复核。可选资源超时、仓库活跃度、列表规模或分类变化但实际分流正确等写入摘要。必要资源**全源不可达**连续 2 天标为失败；仅主 CDN 被限流但备用源健康时宽容至连续 4 天才标为失败；仅 CI 测试用的 Mihomo 下载超时只记警告不发信。同一不可用事件持续时仅报警一次，恢复后自动重置；查询上一轮注解具备自动重试与透传保护，避免 GitHub API 偶发波动打破去重。
-- 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。GitHub Actions 默认仅在工作流失败时发邮件，无需额外配置外部告警服务。
+- 分流回归、证书与完整性错误、无效规则立即失败。必要文件 HTTP 404/410 首次发现立即失败，同一任务中该资源持续缺失则只记摘要，恢复后再报。手动和推送检查仍严格验证全部依赖。
+- Geo 下载和巡检均会复核临时网络波动及 HTTP 200 的 HTML 拦截页。主 CDN 故障但备用源可用时连续 4 轮报警，全部来源不可用时连续 2 轮报警。两种情况独立计数，避免限流掩盖全面中断。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
+- 定时任务依据上一次检查注解去重。历史读取失败会重试，仍不可用时保留原计数、推迟普通超时的升级，严重错误继续报告。
+- 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。邮件取决于 [GitHub Actions 通知设置](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications)。平台级失败和核心测试失败仍可能产生通知。

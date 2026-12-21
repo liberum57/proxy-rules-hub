@@ -80,6 +80,11 @@ def is_transient_error(exc):
     return isinstance(exc, (OSError, http.client.HTTPException))
 
 
+def mirror_missing(exc):
+    """Only a missing client URL proves the actual resource has disappeared."""
+    return isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410)
+
+
 def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
     """Fetch UTF-8 text with retry; cross-check secondary mirrors on transient CDN 403/5xx flakes."""
     req_headers = {"User-Agent": "proxy-rules-hub-healthcheck/3.0"}
@@ -117,25 +122,17 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
         return _fetch_once(url), None
     except Exception as primary_exc:
         mirrors = fallback_urls(url)
-        if isinstance(primary_exc, HtmlInterstitialError) and mirrors:
-            if allow_fallback:
-                for alt in mirrors:
-                    try:
-                        body = _fetch_once(alt)
-                        warn = f"Primary CDN returned HTML page for {url}; verified healthy via fallback {alt}"
-                        return body, warn
-                    except Exception:
-                        continue
-            else:
-                raise TimeoutError(f"Primary CDN returned HTML page for {url}") from primary_exc
-        if allow_fallback and is_transient_error(primary_exc):
+        html = isinstance(primary_exc, HtmlInterstitialError)
+        if html and not allow_fallback:
+            raise TimeoutError(f"Primary CDN returned HTML page for {url}") from primary_exc
+        if allow_fallback and (html or is_transient_error(primary_exc)):
             for alt in mirrors:
                 try:
                     body = _fetch_once(alt)
-                    warn = f"Primary CDN transient error for {url} ({primary_exc}); verified healthy via fallback {alt}"
-                    return body, warn
-                except Exception:
-                    continue
+                    return body, f"Primary CDN unavailable for {url}, verified via fallback {alt}"
+                except Exception as exc:
+                    if not (isinstance(exc, HtmlInterstitialError) or is_transient_error(exc) or mirror_missing(exc)):
+                        raise
         if is_transient_error(primary_exc):
             raise TimeoutError(f"Sources unavailable for {url}") from primary_exc
         raise RuntimeError(f"Failed {url} after {attempts} attempts: {primary_exc}") from primary_exc
@@ -205,6 +202,8 @@ def check_binary(url, timeout=25, allow_fallback=True):
             except Exception as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
+                if target != url and mirror_missing(exc):
+                    break
                 if isinstance(exc, HtmlInterstitialError) and mirrors:
                     if not allow_fallback:
                         raise TimeoutError(f"Primary CDN returned HTML page for {url}") from exc

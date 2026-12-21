@@ -4,9 +4,10 @@ import hashlib
 import os
 from pathlib import Path
 import time
+import urllib.error
 import urllib.request
 
-from audit import _probe_binary_once, fallback_urls, is_transient_error
+from audit import HtmlInterstitialError, _probe_binary_once, fallback_urls, is_transient_error, mirror_missing
 from build import GEOX_URLS
 
 
@@ -31,7 +32,16 @@ def download(name):
             time.sleep(min(2 ** i, 8))
         try:
             return download_core(target) if name == "mihomo" else _probe_binary_once(target)
+        except HtmlInterstitialError:
+            # An HTML edge challenge is not a Geo payload. Try the other sources.
+            # Never apply this exception to a failed executable digest.
+            if name == "mihomo":
+                raise
         except Exception as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+            if target != url and mirror_missing(exc):
+                continue
             if not is_transient_error(exc):
                 raise
     raise TimeoutError(f"Cannot load {name} after retries")
@@ -46,6 +56,11 @@ def prepare():
     for name in ("mihomo", "geoip", "geosite"):
         try:
             payload = download(name)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (404, 410) or os.getenv("GITHUB_EVENT_NAME") != "schedule":
+                raise
+            unavailable.append("missing-" + name)
+            continue
         except TimeoutError:
             if os.getenv("GITHUB_EVENT_NAME") != "schedule":
                 raise

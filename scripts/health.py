@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from audit import (audit_profiles, audit_sizes, check_binary, fetch_text, shadowrocket_list_urls)
+from audit import (HtmlInterstitialError, audit_profiles, audit_sizes, check_binary, fetch_text, shadowrocket_list_urls)
 from build import GEOX_URLS, SHADOWROCKET_RULES_URLS, SHADOWROCKET_UPDATE_URL
 
 STATE_UNKNOWN_TOKEN = "__state_unknown__"
@@ -57,7 +57,8 @@ def previous_warnings(job_name="upstream-health"):
                     break
                 check_id = job["check_run_url"].rsplit("/", 1)[-1]
                 annotations = api(root + "/check-runs/" + check_id + "/annotations?per_page=100")
-                tokens = {a["message"].strip() for a in annotations if a.get("title") == "Resource unavailable"}
+                tokens = {token for a in annotations if a.get("title") == "Resource unavailable"
+                          for token in a["message"].strip().split(",") if token}
                 if STATE_UNKNOWN_TOKEN in tokens:
                     break
                 return tokens
@@ -89,27 +90,34 @@ def report(summary, failed, degraded, job_name="upstream-health", notes=(), thre
         except (OSError, ValueError, KeyError, http.client.HTTPException):
             history_unavailable = True
             print(f"::warning title=Resource unavailable::{STATE_UNKNOWN_TOKEN}")
-            print("::warning::No previous check available after retries; deferring escalation to preserve dedup state.")
-    newly_persistent = []
-    if not history_unavailable:
-        for name in sorted(degraded):
-            limit = thresholds.get(name, 2)
-            if limit <= 0:
-                print(f"::warning title=Resource unavailable::{name}")
-                continue
-            ongoing, prev_count = parse_streak(previous, name)
+            print("::warning::No previous check available after retries; deferring non-critical escalation.")
+    # One compact annotation avoids losing incident state to per-step warning limits.
+    tokens, triggered, ongoing_names = [], [], []
+    for name in sorted(degraded):
+        limit = thresholds.get(name, 2)
+        if limit <= 0:
+            notes = [*notes, f"Optional test dependency unavailable: {name}"]
+            continue
+        if history_unavailable:
+            if limit == 1:
+                triggered.append(name)
+            continue
+        ongoing, prev_count = parse_streak(previous, name)
+        count = prev_count + 1
+        if ongoing or count >= limit:
+            tokens.append("ongoing-" + name)
             if ongoing:
-                print(f"::warning title=Resource unavailable::ongoing-{name}")
-                continue
-            count = prev_count + 1
-            if count >= limit:
-                print(f"::warning title=Resource unavailable::ongoing-{name}")
-                newly_persistent.append(f"{name} ({count}d)")
+                ongoing_names.append(name)
             else:
-                token = name if count == 1 else f"{name}#{count}"
-                print(f"::warning title=Resource unavailable::{token}")
-    if newly_persistent:
-        failed.append("Required resource persistently unavailable across daily checks: " + ", ".join(newly_persistent))
+                triggered.append(f"{name} ({count}/{limit})")
+        else:
+            tokens.append(name if count == 1 else f"{name}#{count}")
+    if tokens:
+        print("::warning title=Resource unavailable::" + ",".join(tokens))
+    if triggered:
+        failed.append("Required resource unavailable: " + ", ".join(triggered))
+    if ongoing_names:
+        notes = [*notes, "Already notified, still unavailable: " + ", ".join(ongoing_names)]
     for note in notes:
         print("::warning::" + note)
     print(summary)
@@ -161,6 +169,19 @@ def run():
     if len(repos) < 3:
         raise ValueError("Missing upstream repositories")
     public, retry, failed, degraded, thresholds, notes = {}, [], [], set(), {}, []
+
+    def record_error(name, exc):
+        # Only deduplicate permanent HTTP missing-file incidents. Unexpected content,
+        # certificate errors and real route failures must always fail the check.
+        cause = exc.__cause__ or exc
+        if isinstance(cause, urllib.error.HTTPError) and cause.code in (404, 410):
+            key = "missing-" + name
+            degraded.add(key)
+            thresholds[key] = 1
+            notes.append(f"{name}: HTTP {cause.code}")
+        else:
+            failed.append(f"{name}: {exc}")
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures = {pool.submit(probe, item): item for item in resources.items()}
         for job in concurrent.futures.as_completed(futures):
@@ -176,7 +197,10 @@ def run():
                 # Primary and all fallback mirrors timed out / errored transiently.
                 retry.append((name, url, False))
             except Exception as exc:
-                failed.append(f"{name}: {exc}")
+                if isinstance(exc.__cause__, HtmlInterstitialError):
+                    retry.append((name, url, False))
+                else:
+                    record_error(name, exc)
         # Recheck the actual client URL after the other downloads finish.
         for name, url, mirror_ok in retry:
             try:
@@ -187,19 +211,19 @@ def run():
                 if name in {"mmdb", "asn"}:
                     notes.append(f"Optional Geo database unavailable: {name}")
                 else:
-                    degraded.add(name)
-                    # Total outage across all mirrors alerts on day 2; primary-only CDN WAF flake
-                    # while fallback mirrors are healthy waits until 4 consecutive days.
-                    thresholds[name] = 4 if mirror_ok else 2
+                    # Escalation from a CDN incident to a total outage gets its own streak.
+                    key = ("cdn-" if mirror_ok else "offline-") + name
+                    degraded.add(key)
+                    thresholds[key] = 4 if mirror_ok else 2
             except Exception as exc:
-                failed.append(f"{name}: {exc}")
+                record_error(name, exc)
     for repo in sorted(repos):
         try:
             info = api("repos/" + repo)
             age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(info["pushed_at"].replace("Z", "+00:00"))
             if info["archived"] or age.days > 180:
                 notes.append("Archived or stale upstream: " + repo)
-        except (OSError, KeyError, ValueError):
+        except (OSError, KeyError, ValueError, http.client.HTTPException):
             notes.append("Could not check upstream metadata: " + repo)
     if len(public) == len(SHADOWROCKET_RULES_URLS):
         for warning in audit_sizes(public, SHADOWROCKET_RULES_URLS):
@@ -226,7 +250,7 @@ if __name__ == "__main__":
         missing = {m.strip() for m in os.environ["UNAVAILABLE"].split(",") if m.strip()}
         # CI-only Mihomo binary timeout does not affect user devices (warn-only on scheduled runs);
         # GeoIP/GeoSite outages still alert on the second consecutive daily check.
-        thresholds = {"mihomo": 0}
+        thresholds = {"mihomo": 0, **{name: 1 for name in missing if name.startswith("missing-")}}
         sys.exit(report("Incomplete native tests. Missing " + ", ".join(sorted(missing)),
                         [], missing, job_name="daily-build", thresholds=thresholds))
     sys.exit(run())
