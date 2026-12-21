@@ -20,11 +20,48 @@ DOMAIN,ad.21cn.com,REJECT
 DOMAIN,ad.k.21cn.com,REJECT
 DOMAIN,admarket.21cn.com,REJECT
 DOMAIN,adshows.21cn.com,REJECT
-# 定向禁 QUIC（防 B站/小红书/淘宝开屏走 HTTP/3 穿透 MITM）
+# 微博（补全开屏/广告纯域名，bootrealtime/bootpreload 保留下方 200 空 JSON 防白屏）
+DOMAIN-SUFFIX,biz.weibo.com,REJECT
+DOMAIN-SUFFIX,sdkapp.uve.weibo.com,REJECT
+DOMAIN-SUFFIX,wbapp.uve.weibo.com,REJECT
+DOMAIN-SUFFIX,adimg.uve.weibo.com,REJECT
+DOMAIN-SUFFIX,adimg.vue.weibo.com,REJECT
+DOMAIN-SUFFIX,fastimage.uve.weibo.com,REJECT
+DOMAIN-SUFFIX,ad.weibo.com,REJECT
+# 优酷（HTTPDNS + 专属广告域）
+DOMAIN,amdc.m.youku.com,REJECT
+DOMAIN,yk-ssp.ad.youku.com,REJECT
+DOMAIN,ykad-data.youku.com,REJECT
+DOMAIN,ad.mobile.youku.com,REJECT
+DOMAIN-SUFFIX,adx-core.youku.com,REJECT
+DOMAIN-SUFFIX,adx-open-service.youku.com,REJECT
+DOMAIN-SUFFIX,ad.api.mobile.youku.com,REJECT
+DOMAIN-SUFFIX,ad.api.3g.youku.com,REJECT
+DOMAIN-SUFFIX,l.ykimg.com,REJECT
+# 小红书（纯广告素材域）
+DOMAIN,ads-img-qc.xhscdn.com,REJECT
+DOMAIN,ads-img-al.xhscdn.com,REJECT
+DOMAIN,ads-video-al.xhscdn.com,REJECT
+DOMAIN,ads-video-qc.xhscdn.com,REJECT
+DOMAIN,t-ads.xiaohongshu.com,REJECT
+# 网易云音乐（开屏素材 + HTTPDNS）
+DOMAIN,iadmusicmat.music.126.net,REJECT
+DOMAIN,iadmat.nosdn.127.net,REJECT
+DOMAIN,httpdns.n.netease.com,REJECT
+DOMAIN,httpdns.music.163.com,REJECT
+# 高德/美团/京东（精准广告域 + 京东 HTTPDNS）
+DOMAIN-SUFFIX,optimus-ads.amap.com,REJECT
+DOMAIN,optimus-ads.amap.com.w.alikunlun.com,REJECT
+DOMAIN-SUFFIX,ad.e.waimai.sankuai.com,REJECT
+DOMAIN-SUFFIX,mads.meituan.com,REJECT
+DOMAIN,dns.jd.com,REJECT
+DOMAIN-SUFFIX,ad.3.cn,REJECT
+# 定向禁 QUIC（防 B站/小红书/淘宝/优酷开屏走 HTTP/3 穿透 MITM）
 AND,((PROTOCOL,QUIC),(DOMAIN-SUFFIX,app.bilibili.com)),REJECT
 AND,((PROTOCOL,QUIC),(DOMAIN-SUFFIX,xiaohongshu.com)),REJECT
 AND,((PROTOCOL,QUIC),(DOMAIN-SUFFIX,edith.rnote.com)),REJECT
 AND,((PROTOCOL,QUIC),(DOMAIN-SUFFIX,guide-acs.m.taobao.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN-SUFFIX,un-acs.youku.com)),REJECT
 
 [URL Rewrite]
 # 高德地图
