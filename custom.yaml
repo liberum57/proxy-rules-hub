@@ -1,7 +1,7 @@
 # ============================================================
 # proxy-rules-hub —— 唯一需要手动编辑的自定义规则源
-# 修改后本地运行 `python -W error scripts/build.py` 或直接推到 GitHub，
-# GitHub Actions 会自动同步生成 3 端共 2 份配置产物与版本清单到 dist/：
+# 修改后请在本地运行 `python -W error scripts/build.py` 同步生成并一并提交以下 dist/ 产物
+# （GitHub Actions 为只读核验，不会自动写回 dist/）：
 #   - dist/clash-verge/Script.js         (Clash Verge Rev / FlClash 共用脚本)
 #   - dist/shadowrocket/rules.conf       (Shadowrocket iOS 完整配置)
 #   - dist/VERSION.md                    (各端版本与生效标记对照表)
