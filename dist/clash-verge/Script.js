@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: fef2c1220a53 | source-version: 52906e45
-// active-marker: DOMAIN,ver-fef2c122.src-52906e45.rules.invalid,REJECT
+// rules-version: b9e54ab3f408 | source-version: 6fc0ed6d
+// active-marker: DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "fef2c1220a53";
-const SOURCE_VERSION = "52906e45";
-const ACTIVE_MARKER = "ver-fef2c122.src-52906e45.rules.invalid";
+const RULES_VERSION = "b9e54ab3f408";
+const SOURCE_VERSION = "6fc0ed6d";
+const ACTIVE_MARKER = "ver-b9e54ab3.src-6fc0ed6d.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -181,108 +181,6 @@ function personalConfig(nodes, isVerge, tunEnabled) {
 
   config["allow-lan"] = false;
   let policies = {
-    "+.bootpreload.uve.weibo.com": [
-      "rcode://success"
-    ],
-    "+.adimg.uve.weibo.com": [
-      "rcode://success"
-    ],
-    "+.adstrategy.biz.weibo.com": [
-      "rcode://success"
-    ],
-    "+.sdkapp.uve.weibo.com": [
-      "rcode://success"
-    ],
-    "+.iadmusicmat.music.126.net": [
-      "rcode://success"
-    ],
-    "+.iadmusicmatvideo.music.126.net": [
-      "rcode://success"
-    ],
-    "+.admusicpic.music.126.net": [
-      "rcode://success"
-    ],
-    "+.iadmat.nosdn.127.net": [
-      "rcode://success"
-    ],
-    "+.optimus-ads.amap.com": [
-      "rcode://success"
-    ],
-    "+.adse.ximalaya.com": [
-      "rcode://success"
-    ],
-    "+.adse.wsa.ximalaya.com": [
-      "rcode://success"
-    ],
-    "+.adx-open-service.youku.com": [
-      "rcode://success"
-    ],
-    "+.ykad-data.youku.com": [
-      "rcode://success"
-    ],
-    "+.ads-img-al.xhscdn.com": [
-      "rcode://success"
-    ],
-    "+.ads-img-qc.xhscdn.com": [
-      "rcode://success"
-    ],
-    "+.ads-img-bak.xhscdn.com": [
-      "rcode://success"
-    ],
-    "+.ads-video-al.xhscdn.com": [
-      "rcode://success"
-    ],
-    "+.ads-video-qc.xhscdn.com": [
-      "rcode://success"
-    ],
-    "+.adui.tg.meitu.com": [
-      "rcode://success"
-    ],
-    "+.api-access.pangolin-sdk-toutiao.com": [
-      "rcode://success"
-    ],
-    "+.api-access.pangolin-sdk-toutiao-b.com": [
-      "rcode://success"
-    ],
-    "+.api-access.pangolin-sdk-toutiao1.com": [
-      "rcode://success"
-    ],
-    "+.api-access.pangolin-sdk-toutiao2.com": [
-      "rcode://success"
-    ],
-    "+.gromore.pangolin-sdk-toutiao.com": [
-      "rcode://success"
-    ],
-    "+.mi.gdt.qq.com": [
-      "rcode://success"
-    ],
-    "+.pgdt.gtimg.cn": [
-      "rcode://success"
-    ],
-    "+.pgdt.ugdtimg.com": [
-      "rcode://success"
-    ],
-    "+.adsmind.ugdtimg.com": [
-      "rcode://success"
-    ],
-    "+.mobads.baidu.com": [
-      "rcode://success"
-    ],
-    "+.mobads-pre-config.cdn.bcebos.com": [
-      "rcode://success"
-    ],
-    "+.open.e.kuaishou.com": [
-      "rcode://success"
-    ],
-    "+.p1-lm.adkwai.com": [
-      "rcode://success"
-    ],
-    "+.p2-lm.adkwai.com": [
-      "rcode://success"
-    ],
-    "+.adservice.sigmob.cn": [
-      "rcode://success"
-    ],
     "+.ms": [
       "https://1.1.1.1/dns-query#PROXY",
       "https://8.8.8.8/dns-query#PROXY"
@@ -466,40 +364,6 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     "fake-ip-range": "198.18.0.1/16",
     "fake-ip-filter-mode": "rule",
     "fake-ip-filter": [
-    "DOMAIN-SUFFIX,bootpreload.uve.weibo.com,real-ip",
-    "DOMAIN-SUFFIX,adimg.uve.weibo.com,real-ip",
-    "DOMAIN-SUFFIX,adstrategy.biz.weibo.com,real-ip",
-    "DOMAIN-SUFFIX,sdkapp.uve.weibo.com,real-ip",
-    "DOMAIN-SUFFIX,iadmusicmat.music.126.net,real-ip",
-    "DOMAIN-SUFFIX,iadmusicmatvideo.music.126.net,real-ip",
-    "DOMAIN-SUFFIX,admusicpic.music.126.net,real-ip",
-    "DOMAIN-SUFFIX,iadmat.nosdn.127.net,real-ip",
-    "DOMAIN-SUFFIX,optimus-ads.amap.com,real-ip",
-    "DOMAIN-SUFFIX,adse.ximalaya.com,real-ip",
-    "DOMAIN-SUFFIX,adse.wsa.ximalaya.com,real-ip",
-    "DOMAIN-SUFFIX,adx-open-service.youku.com,real-ip",
-    "DOMAIN-SUFFIX,ykad-data.youku.com,real-ip",
-    "DOMAIN-SUFFIX,ads-img-al.xhscdn.com,real-ip",
-    "DOMAIN-SUFFIX,ads-img-qc.xhscdn.com,real-ip",
-    "DOMAIN-SUFFIX,ads-img-bak.xhscdn.com,real-ip",
-    "DOMAIN-SUFFIX,ads-video-al.xhscdn.com,real-ip",
-    "DOMAIN-SUFFIX,ads-video-qc.xhscdn.com,real-ip",
-    "DOMAIN-SUFFIX,adui.tg.meitu.com,real-ip",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao.com,real-ip",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao-b.com,real-ip",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao1.com,real-ip",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao2.com,real-ip",
-    "DOMAIN-SUFFIX,gromore.pangolin-sdk-toutiao.com,real-ip",
-    "DOMAIN-SUFFIX,mi.gdt.qq.com,real-ip",
-    "DOMAIN-SUFFIX,pgdt.gtimg.cn,real-ip",
-    "DOMAIN-SUFFIX,pgdt.ugdtimg.com,real-ip",
-    "DOMAIN-SUFFIX,adsmind.ugdtimg.com,real-ip",
-    "DOMAIN-SUFFIX,mobads.baidu.com,real-ip",
-    "DOMAIN-SUFFIX,mobads-pre-config.cdn.bcebos.com,real-ip",
-    "DOMAIN-SUFFIX,open.e.kuaishou.com,real-ip",
-    "DOMAIN-SUFFIX,p1-lm.adkwai.com,real-ip",
-    "DOMAIN-SUFFIX,p2-lm.adkwai.com,real-ip",
-    "DOMAIN-SUFFIX,adservice.sigmob.cn,real-ip",
     "DOMAIN-SUFFIX,ms,fake-ip",
     "DOMAIN-SUFFIX,steamusercontent.com,fake-ip",
     "DOMAIN-SUFFIX,guzzoni.apple.com,fake-ip",
@@ -573,41 +437,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-fef2c122.src-52906e45.rules.invalid,REJECT",
-    "DOMAIN-SUFFIX,bootpreload.uve.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,adimg.uve.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,adstrategy.biz.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,sdkapp.uve.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,iadmusicmat.music.126.net,REJECT",
-    "DOMAIN-SUFFIX,iadmusicmatvideo.music.126.net,REJECT",
-    "DOMAIN-SUFFIX,admusicpic.music.126.net,REJECT",
-    "DOMAIN-SUFFIX,iadmat.nosdn.127.net,REJECT",
-    "DOMAIN-SUFFIX,optimus-ads.amap.com,REJECT",
-    "DOMAIN-SUFFIX,adse.ximalaya.com,REJECT",
-    "DOMAIN-SUFFIX,adse.wsa.ximalaya.com,REJECT",
-    "DOMAIN-SUFFIX,adx-open-service.youku.com,REJECT",
-    "DOMAIN-SUFFIX,ykad-data.youku.com,REJECT",
-    "DOMAIN-SUFFIX,ads-img-al.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-img-qc.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-img-bak.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-video-al.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-video-qc.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,adui.tg.meitu.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao-b.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao1.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao2.com,REJECT",
-    "DOMAIN-SUFFIX,gromore.pangolin-sdk-toutiao.com,REJECT",
-    "DOMAIN-SUFFIX,mi.gdt.qq.com,REJECT",
-    "DOMAIN-SUFFIX,pgdt.gtimg.cn,REJECT",
-    "DOMAIN-SUFFIX,pgdt.ugdtimg.com,REJECT",
-    "DOMAIN-SUFFIX,adsmind.ugdtimg.com,REJECT",
-    "DOMAIN-SUFFIX,mobads.baidu.com,REJECT",
-    "DOMAIN-SUFFIX,mobads-pre-config.cdn.bcebos.com,REJECT",
-    "DOMAIN-SUFFIX,open.e.kuaishou.com,REJECT",
-    "DOMAIN-SUFFIX,p1-lm.adkwai.com,REJECT",
-    "DOMAIN-SUFFIX,p2-lm.adkwai.com,REJECT",
-    "DOMAIN-SUFFIX,adservice.sigmob.cn,REJECT",
+    "DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
@@ -635,41 +465,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-fef2c122.src-52906e45.rules.invalid,REJECT",
-    "DOMAIN-SUFFIX,bootpreload.uve.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,adimg.uve.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,adstrategy.biz.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,sdkapp.uve.weibo.com,REJECT",
-    "DOMAIN-SUFFIX,iadmusicmat.music.126.net,REJECT",
-    "DOMAIN-SUFFIX,iadmusicmatvideo.music.126.net,REJECT",
-    "DOMAIN-SUFFIX,admusicpic.music.126.net,REJECT",
-    "DOMAIN-SUFFIX,iadmat.nosdn.127.net,REJECT",
-    "DOMAIN-SUFFIX,optimus-ads.amap.com,REJECT",
-    "DOMAIN-SUFFIX,adse.ximalaya.com,REJECT",
-    "DOMAIN-SUFFIX,adse.wsa.ximalaya.com,REJECT",
-    "DOMAIN-SUFFIX,adx-open-service.youku.com,REJECT",
-    "DOMAIN-SUFFIX,ykad-data.youku.com,REJECT",
-    "DOMAIN-SUFFIX,ads-img-al.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-img-qc.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-img-bak.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-video-al.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,ads-video-qc.xhscdn.com,REJECT",
-    "DOMAIN-SUFFIX,adui.tg.meitu.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao-b.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao1.com,REJECT",
-    "DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao2.com,REJECT",
-    "DOMAIN-SUFFIX,gromore.pangolin-sdk-toutiao.com,REJECT",
-    "DOMAIN-SUFFIX,mi.gdt.qq.com,REJECT",
-    "DOMAIN-SUFFIX,pgdt.gtimg.cn,REJECT",
-    "DOMAIN-SUFFIX,pgdt.ugdtimg.com,REJECT",
-    "DOMAIN-SUFFIX,adsmind.ugdtimg.com,REJECT",
-    "DOMAIN-SUFFIX,mobads.baidu.com,REJECT",
-    "DOMAIN-SUFFIX,mobads-pre-config.cdn.bcebos.com,REJECT",
-    "DOMAIN-SUFFIX,open.e.kuaishou.com,REJECT",
-    "DOMAIN-SUFFIX,p1-lm.adkwai.com,REJECT",
-    "DOMAIN-SUFFIX,p2-lm.adkwai.com,REJECT",
-    "DOMAIN-SUFFIX,adservice.sigmob.cn,REJECT",
+    "DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",
