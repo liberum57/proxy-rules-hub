@@ -29,20 +29,21 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 ## Android · FlClash
 
-以下只列需要改动或确认的项目，其余均沿用 v0.9.7 官方默认值（例如 `Bypass private addresses（绕过私有路由地址）` 默认开以兼容 LocalSend，`Verify TLS certificates` 默认开，`Append system DNS` 与 `Trust this subscription` 默认关，`DNS` 覆写页默认留空，无需手动调整）：
+以下只列需要改动的项，其余保持 v0.9.7 官方默认即可：
 
-1. 保持 `Rule（规则）` 模式；进入 `Network（网络）→ VPN`，**开启** `VPN`、`IPv6`、`DNS Hijacking（DNS 劫持）`，**关闭** `System Proxy（系统代理）`、`Allow Bypass（允许绕过）`。系统设置将 `Private DNS（私人 DNS）` 设为 `Off（关闭）`。
-2. 进入 `Profiles（配置）→ 顶部盒子图标 Profile resources（配置资源）→ Script（脚本）`：首次点 `+ → Import URL（从 URL 导入）` 填入上面的 `main` 地址；如已有旧脚本，长按选 `URL` 改为上面的 `main` 地址（修改后自动下载）。
-3. 每个新机场或自建 YAML 配置长按一次，选 `Extend（扩展）→ Extend script（扩展脚本）` 绑定该脚本（有 `Apply now（立即应用）` 时点它）。原有配置更换节点、刷新订阅或修改脚本 URL 时自动沿用绑定。
-4. 进入 `Tools（工具）→ Resources（资源）→ Auto update（自动更新）` 设 `24` 小时（机场订阅的更新周期在订阅项另设）。手机休眠会延后更新。若第 3 条版本标记消失或策略异常，暂停使用并切回已验证的本地副本（空文件在 0.9.7 可能被当成未绑定）。
+1. 进入 `Network（网络）→ VPN`，**开启** `VPN`、`IPv6`、`DNS Hijacking（DNS 劫持）`，**关闭** `System Proxy（系统代理）`、`Allow Bypass（允许绕过）`。安卓系统 `Settings（设置）→ Private DNS（私人 DNS）` 设 `Off（关闭）`；敏感站点 Chrome 关 `Use secure DNS（使用安全 DNS）`。
+2. 进入 `Profiles（配置）→ 顶部盒子图标 Profile resources（配置资源）→ Script（脚本）`，导入或改 URL 为上面的 `main` 地址。
+3. 每个新机场或自建 YAML 配置长按一次，选 `Extend（扩展）→ Extend script（扩展脚本）` 绑定该脚本（有 `Apply now（立即应用）` 时点它）。原有配置更换节点、刷新订阅或修改脚本 URL 自动沿用绑定。
+4. 进入 `Tools（工具）→ Resources（资源）→ Auto update（自动更新）` 设 `24` 小时（机场订阅更新周期在订阅项另设）。
 
 ## iPhone · Shadowrocket
 
-以下只列需要改动或确认的项目，其余 DNS/规则参数由 `rules.conf` 接管，保持默认即可：
+以下只列需要改动的项，其余保持默认即可：
 
 1. 机场订阅和自建节点只添加在 `Home（首页）` 并手动选中固定节点；`Global Routing（全局路由）` 选 `Config（配置）`。
-2. `Config（配置）→ +` 下载上面的 `main` 版 `rules.conf` 并点 `Use Config（使用配置）`（已使用 `main` 地址时无需重复导入）。配置内置相同 `update-url`，更换节点无需重复导入配置。建议另存一份删掉 `update-url` 的已验证本地副本做应急回滚。
-3. iOS `Settings（设置）→ General（通用）→ Background App Refresh（后台 App 刷新）` 允许 Shadowrocket；应用内 `Settings（设置）→ Config（配置）` 开启 `Auto Background Update（自动后台更新）`，间隔 `1` 天（服务器订阅与 GeoLite2 数据库按需开启）。点 `Update Config（更新配置）` 可立即同步。
+2. `Config（配置）→ +` 下载上面的 `main` 版 `rules.conf` 并点 `Use Config（使用配置）`（配置内置相同 `update-url`，换节点无需重导；点 `Update Config（更新配置）` 可立即同步）。
+3. `Settings（设置）→ Proxy（代理）→ Proxy Type（代理类型）` 设为 **`None（无）`**（纯 TUN 模式，不挂本地系统 HTTP 代理），重连一次开关生效。
+4. iOS `Settings（设置）→ General（通用）→ Background App Refresh（后台 App 刷新）` 允许 Shadowrocket；应用内 `Settings（设置）→ Config（配置）` 开启 `Auto Background Update（自动后台更新）`，间隔 `1` 天。
 
 ## 分流边界
 
