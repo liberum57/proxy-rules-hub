@@ -49,20 +49,21 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Secret leak safety check
+      - name: Secret & personal email leak safety check
         run: |
           python3 - <<'EOF'
-          import re, subprocess, sys
+          import os, re, subprocess, sys
           patterns = [
               ("GitHub Classic PAT", re.compile(r"\bghp_[A-Za-z0-9]{20,}\b")),
               ("GitHub Fine-Grained PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
               ("Private Key Block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
               ("Authenticated GitHub Raw URL", re.compile(r"https://[^/\s<>\"']+:[^/\s<>\"']+@raw\.githubusercontent\.com")),
+              ("Personal Email Address", re.compile(r"\b[a-zA-Z0-9._%+-]+@(?:gmail|qq|outlook|hotmail|163|126|icloud)\.com\b", re.I)),
           ]
           files = subprocess.check_output(["git", "ls-files", "-z"]).decode("utf-8").split("\0")
           hits = []
           for rel in files:
-              if not rel:
+              if not rel or not os.path.isfile(rel):
                   continue
               try:
                   text = open(rel, encoding="utf-8").read()
@@ -71,14 +72,20 @@ jobs:
               for label, rx in patterns:
                   for m in rx.finditer(text):
                       snippet = m.group(0)
-                      if "<" in snippet or "YOUR_" in snippet or "TOKEN" in snippet or "PAT" in snippet:
+                      if any(tok in snippet for tok in ("<", "YOUR_", "TOKEN", "PAT", "example.com")):
                           continue
                       hits.append(f"{rel}: matched {label}")
+          # Also guard HEAD commit identity against accidental personal email commits
+          commit_emails = subprocess.check_output(["git", "show", "-s", "--format=%ae%n%ce", "HEAD"]).decode("utf-8").splitlines()
+          email_rx = patterns[-1][1]
+          for em in commit_emails:
+              if email_rx.search(em):
+                  hits.append(f"HEAD commit identity uses personal email domain")
           if hits:
               for h in hits:
                   print(f"::error::{h}")
               sys.exit(1)
-          print("Secret leak check passed: 0 credentials detected in tracked files.")
+          print("Secret & personal email leak check passed: 0 leaks detected.")
           EOF
 
       - name: Build client configs (zero warnings)

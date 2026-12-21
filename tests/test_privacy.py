@@ -221,7 +221,7 @@ class MobileAndWindowsToolsTests(unittest.TestCase):
         general, rules = text.split("[Rule]\n")
         self.assertIn("bypass-system = false", general)
         self.assertNotIn("bypass-tun", general)
-        self.assertNotIn("update-url", general.lower())
+        self.assertIn(f"update-url = {build.SHADOWROCKET_UPDATE_URL}", general)
         self.assertIn("udp-policy-not-supported-behaviour = REJECT", general)
         self.assertIn("dns-fallback-system = false", general)
         self.assertIn("dns-direct-system = false", general)

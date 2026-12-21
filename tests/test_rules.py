@@ -302,8 +302,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertIn("ipv6 = true", sr)
         self.assertIn("bytevcloudapi.com", sr)
         self.assertIn("byteicdn.com", sr)
-        # Must NOT hardcode unauthenticated update-url that would clobber client private-repo URL
-        self.assertNotIn("update-url", sr.lower())
+        # Public repo enables native Shadowrocket auto-update via update-url
+        self.assertIn(f"update-url = {builder.SHADOWROCKET_UPDATE_URL}", sr)
 
         for i, line in enumerate(sr.splitlines(), 1):
             s = line.strip()
@@ -332,7 +332,7 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertIn(r"/gh/([^/]+/[^/@]+)@", wf)
         self.assertIn("dist/clash-verge/Script.js", wf)
         self.assertIn("dist/shadowrocket/rules.conf", wf)
-        self.assertIn("Secret leak safety check", wf)
+        self.assertIn("Secret & personal email leak safety check", wf)
         # Weekly schedule (Monday) instead of daily noisy cron
         self.assertIn('cron: "17 2 * * 1"', wf)
         # Removed unused ecosystems from CI

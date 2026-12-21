@@ -25,6 +25,8 @@ DIST_DIR = os.path.join(ROOT, "dist")
 # Official jsDelivr primary CDN host (single source of truth across all generated configs;
 # avoids unofficial testingcf alias WAF/403 flakes & future deprecation).
 JSDELIVR_HOST = "cdn.jsdelivr.net"
+REPO_SLUG = "liberum57/proxy-rules-hub"
+SHADOWROCKET_UPDATE_URL = f"https://raw.githubusercontent.com/{REPO_SLUG}/main/dist/shadowrocket/rules.conf"
 
 RULES_VERSION_RE = re.compile(r"rules-version:\s*([a-f0-9]{12})")
 SOURCE_VERSION_RE = re.compile(r"source-version:\s*([a-f0-9]{8})")
@@ -595,12 +597,12 @@ def build_shadowrocket_conf(cfg):
     proxy_lines = [f"DOMAIN-SUFFIX,{d},PROXY" for d in cfg["proxy_domains"]]
     inline_priv = [f"{kind},{cidr},DIRECT,no-resolve" for kind, cidr in INLINE_PRIVATE_CIDRS]
 
-    # Intentionally omit `update-url`: private-repo auth lives only in the client's remote URL.
     parts = [
         "# Shadowrocket · 日常分流",
         "# 由 scripts/build.py 生成。在客户端使用配置模式，机场订阅仅用于提供首页节点。",
         "# 节点域名与已命中直连的域名使用国内 DoH。其余主备 DNS 经代理。",
         "[General]",
+        f"update-url = {SHADOWROCKET_UPDATE_URL}",
         "bypass-system = false",  # Legacy clients only. Modern iOS controls system exceptions.
         "hijack-dns = *:53",
         "proxy-dns-server = " + ", ".join(BOOTSTRAP),
