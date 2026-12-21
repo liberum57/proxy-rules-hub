@@ -65,7 +65,7 @@ FlClash v0.9.6+ 原生支持远程脚本 URL、代理运行时自动走当前节
 4. **日常一键更新与回滚**：
    - 一键更新全部资源与脚本：`Tools（工具）→ Resources（资源）→ Update（更新）`；或单独更新脚本：`Tools（工具）→ Scripts（脚本）→ 菜单 → Sync（同步）`（成功后自动重新应用，失败时保留旧脚本）。
    - 回滚：在 GitHub 回退提交后点 `Sync（同步）`，或在脚本菜单 `URL` 中将 `/main/` 临时改为指定提交哈希。
-5. **关键设置**：`Rule（规则）` 模式；在 `Network（网络）→ VPN` 中开启 **`VPN`**、**`IPv6`** 与 **`DNS Hijacking（DNS 劫持）`**（Android 版没有独立的桌面 TUN 开关，`VPN` 即是系统 TUN 虚拟网卡，下方 `TUN` 区域保持默认、不要开绕过私有路由）；在 `DNS` 页保持 `Override DNS（覆写 DNS）` 和 `Append System DNS（追加系统 DNS）` 关闭；系统 `Private DNS（私人 DNS）` 设为 `Off（关闭）`。
+5. **关键设置**：`Rule（规则）` 模式；在 `Network（网络）→ VPN` 中开启 **`VPN`**、**`IPv6`** 与 **`DNS Hijacking（DNS 劫持）`**（Android 版没有独立的桌面 TUN 开关，`VPN` 即是系统 TUN 虚拟网卡；下方 `Bypass Private Route（绕过私有路由）` 保持默认开启，仅排除纯局域网私网段不影响公网防泄漏）；在 `DNS` 页保持空白（不添加任何覆写项，即可原样使用脚本内置纯 IP DoH）；系统 `Private DNS（私人 DNS）` 设为 `Off（关闭）`。
 
 ### 3. iPhone · Shadowrocket（小火箭）
 
