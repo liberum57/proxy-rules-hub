@@ -55,17 +55,54 @@ class BinaryAndTextHealthTests(unittest.TestCase):
     @mock.patch("audit.time.sleep")
     @mock.patch("audit.urllib.request.urlopen")
     def test_persistent_failures_and_invalid_assets_still_fail(self, get, sleep):
-        for bad in (b"SHORT", b"<html>" + bytes(2048), bytes(2048)):
+        for bad in (b"SHORT", bytes(2048)):
             get.reset_mock()
             get.return_value = self.response(200, str(len(bad)), bad)
             with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
                 audit.check_binary(self.jsd_url)
             self.assertEqual(get.call_count, 1)
+        # HTML returned by ALL sources must still fail hard (not masked as healthy).
+        get.reset_mock()
+        html_bad = b"<html>" + bytes(2048)
+        get.return_value = self.response(200, str(len(html_bad)), html_bad)
+        with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
+            audit.check_binary(self.jsd_url)
+        self.assertEqual(get.call_count, 3)
         get.side_effect = TimeoutError()
         with self.assertRaises(TimeoutError):
             audit.check_binary(self.jsd_url)
         import ssl
         self.assertFalse(audit.is_transient_error(ssl.SSLCertVerificationError()))
+
+    @mock.patch("audit.time.sleep")
+    @mock.patch("audit.urllib.request.urlopen")
+    def test_html_200_waf_page_cross_checks_mirror_on_binary_and_text(self, get, sleep):
+        valid = (b"\x0a\x68\x0a\x02CN" + bytes(100)) * 10
+        html_page = b"<!DOCTYPE html><html><title>Challenge</title></html>" + bytes(2048)
+        get.side_effect = [self.response(200, sample=html_page), self.response(200, sample=valid)]
+        warn = audit.check_binary(self.jsd_url)
+        self.assertIn("fastly.jsdelivr.net", warn)
+        # Primary-only recheck treats persistent HTML interstitial as transient TimeoutError (4d tolerance).
+        get.reset_mock()
+        get.side_effect = [self.response(200, sample=html_page)]
+        with self.assertRaises(TimeoutError):
+            audit.check_binary(self.jsd_url, allow_fallback=False)
+
+        get.reset_mock()
+        get.side_effect = [self.response(200, sample=html_page), self.response(200, sample=b"example.com\n")]
+        body, txt_warn = audit.fetch_text(self.jsd_txt_url)
+        self.assertEqual(body, "example.com\n")
+        self.assertIn("fastly.jsdelivr.net", txt_warn)
+        get.reset_mock()
+        get.side_effect = [self.response(200, sample=html_page)]
+        with self.assertRaises(TimeoutError):
+            audit.fetch_text(self.jsd_txt_url, attempts=1, allow_fallback=False)
+        # HTML returned by every mirror still fails hard.
+        get.reset_mock()
+        get.side_effect = None
+        get.return_value = self.response(200, sample=html_page)
+        with self.assertRaisesRegex(RuntimeError, "Failed"):
+            audit.fetch_text(self.jsd_txt_url, attempts=1)
 
     @mock.patch("audit.time.sleep")
     @mock.patch("audit.urllib.request.urlopen")
@@ -301,6 +338,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertIn("ipv6 = true", sr)
         self.assertIn("bytevcloudapi.com", sr)
         self.assertIn("byteicdn.com", sr)
+        self.assertIn("captive.apple.com", sr)
+        self.assertIn("time-ios.apple.com", sr)
         # Public repo enables native Shadowrocket auto-update via update-url
         self.assertIn(f"update-url = {builder.SHADOWROCKET_UPDATE_URL}", sr)
 
@@ -330,9 +369,11 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertNotIn(r"cdn\.jsdelivr\.net/gh/", wf, "CI repo regex must not hardcode cdn.jsdelivr.net")
         self.assertIn(r"/gh/([^/]+/[^/@]+)@", (ROOT / "scripts/health.py").read_text("utf8"))
         self.assertIn("dist/clash-verge/Script.js", wf)
-        self.assertIn("guard-tests:", wf)
+        self.assertIn("guard-tests:\n    if: github.event_name != 'schedule'\n    runs-on: windows-latest\n    timeout-minutes:", wf)
         self.assertIn("build:", wf)
-        self.assertNotIn("github.event_name != 'schedule'", wf)
+        build_job = wf.split("  build:\n", 1)[1].split("  upstream-health:\n", 1)[0]
+        self.assertNotIn("github.event_name != 'schedule'", build_job)
+        self.assertIn("--head-only", build_job)
         self.assertIn("push:\n    branches:\n      - main", wf)
         self.assertNotIn("verify-*", wf)
         self.assertIn("scripts/health.py", wf)

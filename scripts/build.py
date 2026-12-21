@@ -595,7 +595,7 @@ def build_shadowrocket_conf(cfg):
         "private-ip-answer = false",
         "block-quic = all-proxy",
         "use-local-host-item-for-proxy = false",
-        "always-real-ip = *.lan, *.local, *.arpa",
+        "always-real-ip = *.lan, *.local, *.arpa, captive.apple.com, time-ios.apple.com, *.pool.ntp.org, localhost.ptlogin2.qq.com, localhost.sec.qq.com, localhost.weixin.qq.com, localhost.work.weixin.qq.com",
         "",
         "[Rule]",
         *DNS_PORT_GUARD,

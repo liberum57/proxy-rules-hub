@@ -21,7 +21,9 @@ concurrency:
 
 jobs:
   guard-tests:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -55,7 +57,13 @@ jobs:
       - name: Secret & personal email leak safety check
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python3 scripts/check_public.py --base "$BASE"
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            python3 scripts/check_public.py --head-only
+          else
+            python3 scripts/check_public.py --base "$BASE"
+          fi
 
       - name: Build client configs (zero warnings)
         run: python3 -W error scripts/build.py

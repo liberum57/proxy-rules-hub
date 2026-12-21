@@ -1,41 +1,66 @@
 """Daily checks. Route decisions use the actual eight lists, including fallback responses."""
 import concurrent.futures
 import datetime as dt
+import http.client
 import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from audit import (audit_profiles, audit_sizes, check_binary, fetch_text, shadowrocket_list_urls)
 from build import GEOX_URLS, SHADOWROCKET_RULES_URLS, SHADOWROCKET_UPDATE_URL
 
+STATE_UNKNOWN_TOKEN = "__state_unknown__"
+TRANSIENT_API_CODES = {408, 429, 500, 502, 503, 504}
 
-def api(path):
+
+def api(path, attempts=3):
     headers = {"Accept": "application/vnd.github+json"}
     if os.getenv("GH_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
     # Only fixed GitHub REST paths receive the token. No token on mirror downloads.
-    req = urllib.request.Request("https://api.github.com/" + path, headers=headers)
-    with urllib.request.urlopen(req, timeout=15) as res:
-        return json.load(res)
+    url = "https://api.github.com/" + path
+    last_exc = None
+    for attempt in range(1, attempts + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as res:
+                return json.load(res)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code not in TRANSIENT_API_CODES or attempt == attempts:
+                raise
+            last_exc = exc
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt == attempts:
+                raise
+            last_exc = exc
+        time.sleep(attempt * 2)
+    raise last_exc
 
 
 def previous_warnings(job_name="upstream-health"):
     if os.getenv("GITHUB_EVENT_NAME") != "schedule":
         return set()
-    root = "repos/liberum57/proxy-rules-hub"
-    runs = api(root + "/actions/workflows/build.yml/runs?event=schedule&status=completed&per_page=5")
+    root = "repos/" + os.getenv("GITHUB_REPOSITORY", "liberum57/proxy-rules-hub")
+    runs = api(root + "/actions/workflows/build.yml/runs?event=schedule&status=completed&per_page=10")
     for run in runs["workflow_runs"]:
         if str(run["id"]) == os.getenv("GITHUB_RUN_ID") or run.get("conclusion") == "cancelled":
             continue
         for job in api(root + "/actions/runs/" + str(run["id"]) + "/jobs")["jobs"]:
-            if job["name"] == job_name:
+            if job["name"] == job_name and job.get("check_run_url"):
+                if job.get("conclusion") == "cancelled":
+                    break
                 check_id = job["check_run_url"].rsplit("/", 1)[-1]
                 annotations = api(root + "/check-runs/" + check_id + "/annotations?per_page=100")
-                return {a["message"].strip() for a in annotations if a.get("title") == "Resource unavailable"}
-        return set()
+                tokens = {a["message"].strip() for a in annotations if a.get("title") == "Resource unavailable"}
+                if STATE_UNKNOWN_TOKEN in tokens:
+                    break
+                return tokens
     return set()
 
 
@@ -57,28 +82,32 @@ def report(summary, failed, degraded, job_name="upstream-health", notes=(), thre
     # State lives in the previous scheduled run, not a second notification channel.
     thresholds = thresholds or {}
     previous = set()
+    history_unavailable = False
     if degraded:
         try:
             previous = previous_warnings(job_name)
-        except (OSError, ValueError, KeyError):
-            print("::warning::No previous check available. Retaining this run's observations.")
+        except (OSError, ValueError, KeyError, http.client.HTTPException):
+            history_unavailable = True
+            print(f"::warning title=Resource unavailable::{STATE_UNKNOWN_TOKEN}")
+            print("::warning::No previous check available after retries; deferring escalation to preserve dedup state.")
     newly_persistent = []
-    for name in sorted(degraded):
-        limit = thresholds.get(name, 2)
-        if limit <= 0:
-            print(f"::warning title=Resource unavailable::{name}")
-            continue
-        ongoing, prev_count = parse_streak(previous, name)
-        if ongoing:
-            print(f"::warning title=Resource unavailable::ongoing-{name}")
-            continue
-        count = prev_count + 1
-        if count >= limit:
-            print(f"::warning title=Resource unavailable::ongoing-{name}")
-            newly_persistent.append(f"{name} ({count}d)")
-        else:
-            token = name if count == 1 else f"{name}#{count}"
-            print(f"::warning title=Resource unavailable::{token}")
+    if not history_unavailable:
+        for name in sorted(degraded):
+            limit = thresholds.get(name, 2)
+            if limit <= 0:
+                print(f"::warning title=Resource unavailable::{name}")
+                continue
+            ongoing, prev_count = parse_streak(previous, name)
+            if ongoing:
+                print(f"::warning title=Resource unavailable::ongoing-{name}")
+                continue
+            count = prev_count + 1
+            if count >= limit:
+                print(f"::warning title=Resource unavailable::ongoing-{name}")
+                newly_persistent.append(f"{name} ({count}d)")
+            else:
+                token = name if count == 1 else f"{name}#{count}"
+                print(f"::warning title=Resource unavailable::{token}")
     if newly_persistent:
         failed.append("Required resource persistently unavailable across daily checks: " + ", ".join(newly_persistent))
     for note in notes:

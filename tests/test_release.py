@@ -88,19 +88,40 @@ class ReleaseTests(TestCase):
             # CI-only test binary timeout (threshold 0) warns without failing scheduled runs.
             with mock.patch("health.previous_warnings", return_value={"mihomo"}):
                 self.assertEqual(health.report("audit", [], {"mihomo"}, thresholds={"mihomo": 0}), 0)
+            # GitHub API failure emits transparent state marker and defers escalation (no duplicate emails).
+            buf = io.StringIO()
+            with mock.patch("health.previous_warnings", side_effect=OSError("502")), contextlib.redirect_stdout(buf):
+                self.assertEqual(health.report("audit", [], {"geoip"}), 0)
+            self.assertIn("::warning title=Resource unavailable::" + health.STATE_UNKNOWN_TOKEN, buf.getvalue())
 
     @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_RUN_ID="10")
     @mock.patch("health.api")
     def test_previous_annotations_use_check_url_and_correct_job(self, api):
         api.side_effect = [{"workflow_runs": [{"id": 10, "conclusion": "in_progress"},
                                               {"id": 9, "conclusion": "cancelled"},
-                                              {"id": 8, "conclusion": "success"}]},
+                                              {"id": 8, "conclusion": "success"},
+                                              {"id": 7, "conclusion": "success"}]},
+                           {"jobs": [{"name": "daily-build",
+                                      "check_run_url": "https://api.github.com/check-runs/124"}]},
+                           [{"title": "Resource unavailable", "message": health.STATE_UNKNOWN_TOKEN}],
                            {"jobs": [{"name": "guard-tests"}, {"name": "daily-build",
                                       "check_run_url": "https://api.github.com/check-runs/123"}]},
                            [{"title": "Resource unavailable", "message": "mihomo"},
                             {"title": "Other warning", "message": "geoip"}]]
         self.assertEqual(health.previous_warnings("daily-build"), {"mihomo"})
         self.assertIn("/check-runs/123/", api.call_args.args[0])
+
+    @mock.patch("health.time.sleep")
+    def test_health_api_retries_transient_http_errors(self, sleep):
+        import urllib.error
+
+        ok_cm = mock.MagicMock()
+        ok_cm.__enter__.return_value = ok_cm
+        err_502 = urllib.error.HTTPError("https://api.github.com/test", 502, "Bad Gateway", {}, None)
+        with mock.patch("health.urllib.request.urlopen", side_effect=[err_502, ok_cm]) as mock_open, \
+                mock.patch("health.json.load", return_value={"ok": True}):
+            self.assertEqual(health.api("test"), {"ok": True})
+            self.assertEqual(mock_open.call_count, 2)
 
     @mock.patch("ci_assets.time.sleep")
     @mock.patch("ci_assets._probe_binary_once")

@@ -23,6 +23,20 @@ JSD_GH_RE = re.compile(r"^https://([^/]+)/gh/([^/]+/[^/@]+)@([^/]+)/(.+)$")
 TRANSIENT_HTTP_CODES = {403, 408, 429, 500, 502, 503, 504}
 
 
+class HtmlInterstitialError(ValueError):
+    """Raised when an HTTP 200 response unexpectedly serves an HTML WAF/error page."""
+
+
+def _looks_like_html_bytes(data):
+    prefix = data.lstrip()[:64].lower()
+    return prefix.startswith((b"<!doctype html", b"<html"))
+
+
+def _looks_like_html_text(text):
+    prefix = text.lstrip()[:64].lower()
+    return prefix.startswith(("<!doctype html", "<html"))
+
+
 def shadowrocket_list_urls(profile):
     """Collect list references only. General.update-url names a whole profile."""
     domains, rules = set(), set()
@@ -83,7 +97,10 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
                     data = r.read(12 * 1024 * 1024 + 1)
                     if len(data) > 12 * 1024 * 1024:
                         raise ValueError("oversized text resource")
-                    return data.decode("utf-8-sig")
+                    text = data.decode("utf-8-sig")
+                    if _looks_like_html_text(text):
+                        raise HtmlInterstitialError("unexpected HTML response")
+                    return text
             except Exception as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
@@ -99,8 +116,20 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
     try:
         return _fetch_once(url), None
     except Exception as primary_exc:
+        mirrors = fallback_urls(url)
+        if isinstance(primary_exc, HtmlInterstitialError) and mirrors:
+            if allow_fallback:
+                for alt in mirrors:
+                    try:
+                        body = _fetch_once(alt)
+                        warn = f"Primary CDN returned HTML page for {url}; verified healthy via fallback {alt}"
+                        return body, warn
+                    except Exception:
+                        continue
+            else:
+                raise TimeoutError(f"Primary CDN returned HTML page for {url}") from primary_exc
         if allow_fallback and is_transient_error(primary_exc):
-            for alt in fallback_urls(url):
+            for alt in mirrors:
                 try:
                     body = _fetch_once(alt)
                     warn = f"Primary CDN transient error for {url} ({primary_exc}); verified healthy via fallback {alt}"
@@ -126,6 +155,8 @@ def _varint(payload, pos):
 
 
 def validate_geo(url, data):
+    if _looks_like_html_bytes(data):
+        raise HtmlInterstitialError("short or HTML Geo data")
     if len(data) < 1024 or data.lstrip().startswith(b"<"):
         raise ValueError("short or HTML Geo data")
     if url.lower().endswith(".mmdb"):
@@ -163,7 +194,9 @@ def _probe_binary_once(url, timeout=25):
 
 
 def check_binary(url, timeout=25, allow_fallback=True):
-    targets = [url] + (fallback_urls(url) if allow_fallback else [])
+    mirrors = fallback_urls(url)
+    targets = [url] + (mirrors if allow_fallback else [])
+    primary_html_exc = None
     for target in targets:
         for attempt in range(3 if target == url and allow_fallback else 1):
             try:
@@ -172,10 +205,17 @@ def check_binary(url, timeout=25, allow_fallback=True):
             except Exception as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
+                if isinstance(exc, HtmlInterstitialError) and mirrors:
+                    if not allow_fallback:
+                        raise TimeoutError(f"Primary CDN returned HTML page for {url}") from exc
+                    primary_html_exc = primary_html_exc or exc
+                    break
                 if not is_transient_error(exc):
                     raise RuntimeError(f"Binary check failed for {target}: {exc}") from exc
                 if attempt < 2 and target == url and allow_fallback:
                     time.sleep(2 ** attempt)
+    if primary_html_exc is not None:
+        raise RuntimeError(f"Binary check failed for {url}: {primary_html_exc}") from primary_html_exc
     raise TimeoutError(f"Geo sources unavailable for {url}")
 
 
