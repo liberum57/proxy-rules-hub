@@ -37,7 +37,7 @@
 - Mihomo 的代理规则带拒绝兜底。三端优先拒绝进入普通分流的 TCP/UDP 853 和 53，已被 TUN 接管的 53 查询交给内部 DNS。应用强制使用外部专用解析器时可能报错。443 上的 DoH 随 HTTPS 连接分流。
 - 订阅下载、规则更新和系统自带服务需按客户端检查。使用 AI 桌面端时另见 [Windows Guard](tools/windows-ai-tun-guard/README.md)。
 - **自定义规则优先级最高**：`custom.yaml`（`reject > proxy > direct`）位于 `@cn` 之前，已默认修复 `category-games@cn` 误伤 Steam 创意工坊（`steamusercontent.com`）、`apple@cn` 误伤 Apple Intelligence（`guzzoni.apple.com`、`configuration.ls.apple.com`），并预补未进上游的国内视频/PCDN 域（`nexusedgeio.com`、`bytevcloudapi.com`、`bytevcloudvod.com`、`byteicdn.com`）。
-- 公开规则源使用 MetaCubeX、Loyalsoldier 和 Repcz，由 jsDelivr 分发。每日巡检查格式、代表性域名和上游仓库状态。
+- 公开规则源使用 MetaCubeX、Loyalsoldier 和 Repcz，由 jsDelivr 分发。每日巡检查格式、代表性域名和上游仓库状态。二进制文件的 HEAD 请求受限时，用同一地址的分段 GET 和普通 GET 复核，每次最多读取 256 字节。持续故障保留失败状态，相同告警不重复评论。
 
 > **⚠️ 安全约定**：本仓库保持 **Private（私有）**，**切勿写入任何节点密码、UUID 或机场订阅链接**。
 
@@ -70,6 +70,11 @@ proxy-rules-hub/
 ## 各端首次配置指南（按客户端选择）
 
 ### 1. Clash Verge Rev / Mihomo Party / FlClash
+
+Windows 的 TUN 开关由 Clash Verge 管理，Android 的 VPN 连接由 FlClash 和系统管理。未接管开关的脚本宿主默认请求启用 TUN，仍需内核支持和系统权限。独立的 YAML 覆写模板只负责规则与 DNS，TUN 由主配置管理。Shadowrocket 使用自己的 VPN 和 CONF 配置。
+
+Verge 2.6 会对脚本的映射重新排序。脚本在 Verge 宿主内用 Mihomo 支持的大小写前缀固定 GeoSite 的 DNS 优先级。保留脚本中的大小写，其他客户端沿用原来的策略格式。升级 Verge 后运行同步检查，确认界面开关和 DNS 顺序仍按预期生效。
+
 1. 复制 `dist/clash-verge/Script.js` 粘贴到 **全局扩展脚本（Global Extend Script）** 保存。
 2. 在 FlClash 的 Scripts（脚本）里绑定 `Script.js`。两端使用 Rule（规则）模式，开启 TUN（虚拟网卡）和 IPv6，关闭额外 DNS 上游覆写。Windows 开启 Strict Route（严格路由）。Android 的系统 VPN 和 DNS 劫持设置见上表。Global（全局）模式会跳过域名、IP 和端口规则。
 3. 在 Proxies（代理）中给 `PROXY` 选择“故障转移”。海外网站、AI 与登录共用一个出口。多节点或有提供者时，首选“故障转移”，按订阅顺序选可用节点，每 120 秒按需检查。另有“最低延迟”每 300 秒按需测速，容差 50 毫秒。两组都用 HTTPS 204 测试，可手选固定节点。客户端可能记住旧选择。备选节点也应可信，切换会影响新连接，正在进行的会话可能需要重连。空组拒绝，脚本能识别的空订阅仅放行私网 IP。内核的 GLOBAL 用于全局模式。

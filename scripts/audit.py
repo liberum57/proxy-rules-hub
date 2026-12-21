@@ -1,5 +1,9 @@
-"""Check public list sizes and replay domain-only decisions in generated Apple profiles."""
+"""Check binary assets, public list sizes and domain decisions in Apple profiles."""
 from pathlib import Path
+import http.client
+import time
+import urllib.error
+import urllib.request
 
 # Reference snapshot, 2026-12-12. Review large changes before updating these values.
 BASELINES = {
@@ -7,6 +11,36 @@ BASELINES = {
     "ai": 61, "gfw": 4489, "proxy_domain_set": 27305, "proxy_ruleset": 27304,
     "direct_domain_set": 108681, "direct_ruleset": 108681,
 }
+
+
+def check_binary(url, timeout=15):
+    """Some CDN edges reject HEAD or Range even when the client GET works."""
+    headers = {"User-Agent": "proxy-rules-hub-healthcheck/2.0"}
+    probes = [("HEAD", headers), ("GET", {**headers, "Range": "bytes=0-255"}),
+              ("GET", headers), ("GET", headers)]
+    for index, (method, request_headers) in enumerate(probes):
+        try:
+            req = urllib.request.Request(url, headers=request_headers, method=method)
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                if method == "HEAD":
+                    if response.status == 200 and int(response.headers.get("Content-Length") or 0) >= 100:
+                        return
+                    continue
+                if response.status not in (200, 206):
+                    raise ValueError(f"HTTP {response.status}")
+                sample = response.read(256)
+                if len(sample) < 100:
+                    raise ValueError(f"short payload ({len(sample)} bytes)")
+                if sample.lstrip().startswith(b"<") or (url.endswith(".srs") and not sample.startswith(b"SRS")):
+                    raise ValueError("unexpected binary format")
+                print(f"Verified via GET after HEAD fallback: {url}")
+                return
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+            if index == len(probes) - 1:
+                raise RuntimeError(f"Binary check failed for {url}: {exc}") from exc
+            time.sleep(2 ** index)
 
 
 def audit_sizes(public_lists, sources):

@@ -290,7 +290,12 @@ class RealCoreTests(unittest.TestCase):
 
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_daily_service_dns_uses_expected_upstream(self):
-        dns = generate([{"proxies": [HOST]}])[0]["dns"]
+        for verge in (False, True):
+            with self.subTest(verge=verge):
+                self.check_service_dns(verge)
+
+    def check_service_dns(self, verge):
+        dns = generate([{"proxies": [HOST]}], verge=verge)[0]["dns"]
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
         services["overseas"].append("unlisted-host.route-audit-sample.com")
         # Distinct local response codes identify the chosen resolver. TXT avoids

@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+from urllib.error import HTTPError
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +23,49 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import build as builder  # noqa: E402
 import audit  # noqa: E402
+
+
+class BinaryHealthTests(unittest.TestCase):
+    url = "https://cdn.example.test/file.srs"
+
+    @staticmethod
+    def response(status, length=None, sample=b"SRS" + bytes(253)):
+        response = mock.MagicMock(status=status, headers={"Content-Length": length})
+        response.__enter__.return_value = response
+        response.read.return_value = sample
+        return response
+
+    def denied(self):
+        return HTTPError(self.url, 403, "Forbidden", {}, None)
+
+    @mock.patch("audit.time.sleep")
+    @mock.patch("audit.urllib.request.urlopen")
+    def test_cdn_fallback_is_bounded(self, get, sleep):
+        get.return_value = self.response(200, "1024")
+        audit.check_binary(self.url)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(get.call_args.args[0].get_method(), "HEAD")
+        for head in (self.denied(), self.response(200), self.response(200, "12")):
+            get.reset_mock()
+            sample = self.response(206)
+            get.side_effect = [head, sample]
+            audit.check_binary(self.url)
+            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=0-255")
+            sample.read.assert_called_once_with(256)
+        get.side_effect = [self.denied(), self.denied(), self.response(200)]
+        audit.check_binary(self.url)
+        self.assertFalse(get.call_args.args[0].has_header("Range"))
+
+    @mock.patch("audit.time.sleep")
+    @mock.patch("audit.urllib.request.urlopen")
+    def test_persistent_failures_and_invalid_assets_still_fail(self, get, sleep):
+        for failure in (self.denied(), TimeoutError(), self.response(200, sample=b"SRS"),
+                        self.response(200, sample=b"<html>" + bytes(200)), self.response(200, sample=bytes(256))):
+            get.reset_mock()
+            get.side_effect = [self.denied(), failure, failure, failure]
+            with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
+                audit.check_binary(self.url)
+            self.assertEqual(get.call_count, 4)
 
 
 class CustomYamlParserTests(unittest.TestCase):

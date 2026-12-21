@@ -179,7 +179,7 @@ jobs:
           import sys
           sys.path.insert(0, "scripts")
           from build import APPLE_RULES_URLS
-          from audit import audit_profiles, audit_sizes
+          from audit import audit_profiles, audit_sizes, check_binary
           public_lists = {}
 
           def fetch_with_retry(url, method="GET", timeout=20, attempts=3, headers=None):
@@ -295,24 +295,10 @@ jobs:
           if not failures:
               failures.extend(audit_profiles(public_lists, services))
 
-          # 3. Binary Geo/.srs assets: HTTP 200 & non-empty payload (fallback to ranged GET if Content-Length absent)
+          # 3. Confirm ambiguous HEAD responses with bounded GET probes on the same URL.
           for u in sorted(binary_urls):
               try:
-                  _, cl = fetch_with_retry(u, method="HEAD", timeout=15)
-                  if cl is not None:
-                      if int(cl) < 100:
-                          failures.append(f"Binary asset suspiciously tiny ({cl} bytes): {u}")
-                  else:
-                      req = urllib.request.Request(
-                          u,
-                          headers={"User-Agent": "proxy-rules-hub-healthcheck/2.0", "Range": "bytes=0-255"},
-                          method="GET",
-                      )
-                      with urllib.request.urlopen(req, timeout=15) as r:
-                          assert r.status in (200, 206), f"HTTP {r.status} for {u}"
-                          sample = r.read(256)
-                          if len(sample) < 100:
-                              failures.append(f"Binary asset suspiciously tiny ({len(sample)} bytes read): {u}")
+                  check_binary(u)
               except Exception as exc:
                   failures.append(str(exc))
 
@@ -393,11 +379,11 @@ jobs:
           EOF
           )
             if [ -n "${EXISTING_NUM}" ]; then
-              gh issue edit "${EXISTING_NUM}" --add-label "${ALERT_LABEL}" --body "${BODY}"
-              if ! printf '%s' "${EXISTING_BODY}" | grep -Fq -- "${DETAILS}"; then
-                gh issue comment "${EXISTING_NUM}" --body "Alert details changed on $(date -u +'%Y-%m-%d %H:%M UTC'): ${DETAILS} (${RUN_URL})"
+              # A repeated incident already has an issue and per-run diagnostics.
+              if ! grep -Fqx -- "- **Details:** ${DETAILS}" <<< "${EXISTING_BODY}" ||
+                 ! grep -Fqx -- "- **Build and native routing tests:** \`${BUILD_RESULT}\`" <<< "${EXISTING_BODY}"; then
+                gh issue edit "${EXISTING_NUM}" --add-label "${ALERT_LABEL}" --body "${BODY}"
               fi
-              echo "Updated existing alert issue #${EXISTING_NUM}."
             else
               gh issue create --title "${ALERT_TITLE}" --label "${ALERT_LABEL}" --body "${BODY}"
               echo "Created new alert issue."

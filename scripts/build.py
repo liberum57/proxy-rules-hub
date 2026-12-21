@@ -453,9 +453,14 @@ function main(config, profileName) {{
     "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   }};
 
-  // 只保留设备参数。订阅的路由白名单、排除项、UID/应用过滤等不能绕过 TUN。
+  // Verge 先写入界面开关，再用这个全局对象调用 main。只信任宿主传入的开关。
+  // 裸脚本默认开启，FlClash 的 Android VPN 由客户端在脚本之后控制。
+  const isVerge = typeof globalThis !== "undefined" && globalThis.__verge_config__ === config;
   const origTun = config.tun && typeof config.tun === "object" ? config.tun : {{}};
-  const tunConfig = {{ enable: true, "route-exclude-address": [] }};
+  const tunConfig = {{
+    enable: isVerge ? origTun.enable !== false : true,
+    "route-exclude-address": [],
+  }};
   if (typeof origTun.device === "string" && origTun.device.trim()) tunConfig.device = origTun.device;
   if (typeof origTun.mtu === "number" && origTun.mtu > 0) tunConfig.mtu = origTun.mtu;
   if (Object.prototype.hasOwnProperty.call(origTun, "dns-mode")) {{
@@ -475,7 +480,20 @@ function main(config, profileName) {{
     delete config[k];
   }});
   config["allow-lan"] = false;
-  const policies = {js_block(policies)};
+  let policies = {js_block(policies)};
+  if (isVerge) {{
+    // Verge 2.6 对映射按字典序重排。Mihomo 的 GeoSite 前缀不区分大小写。
+    // 保持 private → AI → 国内例外 → 海外 → cn。域名后缀使用最长匹配。
+    const ordered = {{}};
+    Object.keys(policies).forEach(function (key) {{
+      let name = key;
+      if (key === "geosite:private") name = "GEOSITE:private";
+      else if (key.startsWith("geosite:") && key !== "geosite:cn") name = "G" + key.slice(1);
+      ordered[name] = policies[key];
+    }});
+    policies = {{}};
+    Object.keys(ordered).sort().forEach(function (key) {{ policies[key] = ordered[key]; }});
+  }}
   const denyDns = ["rcode://success"];
   config.dns = {{
     enable: true,

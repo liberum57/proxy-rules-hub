@@ -57,7 +57,9 @@ function checkRuntime(script, yaml) {
     ["empty", {}],
   ];
   for (const [mode, fixture] of candidates) {
-    const expected = ctx.main(fixture);
+    // Match the Verge script host, including its injected config identity.
+    ctx.__verge_config__ = fixture;
+    const expected = ctx.main(fixture, "verification");
     if (JSON.stringify(expected.rules) !== JSON.stringify(rules)) continue;
     const actual = dnsFields(block(yaml.replace(/\r\n/g, "\n"), "dns"));
     for (const [key, value] of Object.entries(expected.dns)) {

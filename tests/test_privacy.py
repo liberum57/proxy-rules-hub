@@ -19,13 +19,17 @@ const fs = require('fs'), vm = require('vm'), ctx = {};
 vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
 const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
-process.stdout.write(JSON.stringify(cases.map(c => ctx.main(c))));
+process.stdout.write(JSON.stringify(cases.map(c => {
+  if (process.argv[2] !== "verge") return ctx.main(c);
+  ctx.__verge_config__ = c;
+  return ctx.main(c, "test");
+})));
 """
 
 
-def generate(cases):
+def generate(cases, *, verge=False):
     result = subprocess.run(
-        [NODE, "-e", RUN_JS, str(ROOT / "dist/clash-verge" / "Script.js")],
+        [NODE, "-e", RUN_JS, str(ROOT / "dist/clash-verge" / "Script.js"), "verge" if verge else "generic"],
         input=json.dumps(cases), capture_output=True, encoding="utf8", timeout=15,
     )
     if result.returncode:
@@ -112,6 +116,25 @@ class ScriptPrivacyTests(unittest.TestCase):
         self.assertEqual(groups(static)["PROXY"]["proxies"], ["故障转移", "最低延迟"] + expected)
         self.assertEqual([p["name"] for p in inline["proxy-providers"]["sub"]["payload"]], expected)
         self.assertEqual([p["port"] for p in static["proxies"]], [9, 10, 9, 11])
+
+    def test_verge_preserves_switch_and_policy_precedence(self):
+        cases = [{"proxies": nodes, "tun": dict({"route-exclude-address": ["0.0.0.0/0"]}, **state)}
+                 for nodes in ([], [HOST], [HOST, dict(HOST, name="backup")])
+                 for state in ({"enable": False}, {"enable": True}, {})]
+        for case, app, generic in zip(cases, generate(cases, verge=True), generate(cases)):
+            with self.subTest(nodes=len(case["proxies"]), tun=case["tun"]):
+                self.assertIs(app["tun"]["enable"], case["tun"].get("enable", True))
+                self.assertTrue(generic["tun"]["enable"])
+                self.assertEqual(app["tun"]["route-exclude-address"], [])
+                app["tun"]["enable"] = True
+                policy = app["dns"]["nameserver-policy"]
+                baseline = generic["dns"]["nameserver-policy"]
+                self.assertEqual(list(policy), sorted(policy))
+                normalized = {key.lower(): value for key, value in policy.items()}
+                self.assertEqual([k for k in normalized if k.startswith("geosite:")],
+                                 [k for k in baseline if k.startswith("geosite:")])
+                app["dns"]["nameserver-policy"] = normalized
+                self.assertEqual(app, generic)
 
     def test_untrusted_dns_tun_and_listeners(self):
         case = {"proxies": [HOST], "hosts": {"+.com": "127.0.0.1"}, "listeners": [{"proxy": "DIRECT"}],
