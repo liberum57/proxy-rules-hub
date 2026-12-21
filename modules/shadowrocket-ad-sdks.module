@@ -1,0 +1,33 @@
+#!name=第三方广告联盟开屏拦截
+#!desc=拦截五大国内广告联盟 15 个精准子域（0 MITM、0 解密、0 JS），需要看激励广告时可单独关闭。
+#!homepage=https://github.com/liberum57/proxy-rules-hub
+#!raw-url=https://raw.githubusercontent.com/liberum57/proxy-rules-hub/main/modules/shadowrocket-ad-sdks.module
+#!system=ios
+#!date=2026-12-22
+# Pure domain rules only: zero MITM decryption, zero remote JS scripts, zero broad root domains.
+
+[Rule]
+# 穿山甲（巨量引擎）
+DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao.com,REJECT
+DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao-b.com,REJECT
+DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao1.com,REJECT
+DOMAIN-SUFFIX,api-access.pangolin-sdk-toutiao2.com,REJECT
+DOMAIN-SUFFIX,gromore.pangolin-sdk-toutiao.com,REJECT
+
+# 腾讯优量汇
+DOMAIN-SUFFIX,mi.gdt.qq.com,REJECT
+DOMAIN-SUFFIX,pgdt.gtimg.cn,REJECT
+DOMAIN-SUFFIX,pgdt.ugdtimg.com,REJECT
+DOMAIN-SUFFIX,adsmind.ugdtimg.com,REJECT
+
+# 百度百青藤
+DOMAIN-SUFFIX,mobads.baidu.com,REJECT
+DOMAIN-SUFFIX,mobads-pre-config.cdn.bcebos.com,REJECT
+
+# 快手联盟
+DOMAIN-SUFFIX,open.e.kuaishou.com,REJECT
+DOMAIN-SUFFIX,p1-lm.adkwai.com,REJECT
+DOMAIN-SUFFIX,p2-lm.adkwai.com,REJECT
+
+# Sigmob
+DOMAIN-SUFFIX,adservice.sigmob.cn,REJECT
