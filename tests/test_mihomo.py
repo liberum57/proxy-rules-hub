@@ -379,8 +379,11 @@ class RealCoreTests(unittest.TestCase):
                 addr = holder.getsockname()
             domestic = [f"udp://127.0.0.1:{sentinel.getsockname()[1]}"]
             for key, values in dns["nameserver-policy"].items():
-                self.assertIn(values, [build.REMOTE_DOH, build.CN_DOH, ["system"]])
-                dns["nameserver-policy"][key] = ["rcode://refused"] if values == build.REMOTE_DOH else domestic
+                self.assertIn(values, [build.REMOTE_DOH, build.CN_DOH, ["system"], ["rcode://success"]])
+                if values == build.REMOTE_DOH:
+                    dns["nameserver-policy"][key] = ["rcode://refused"]
+                elif values != ["rcode://success"]:
+                    dns["nameserver-policy"][key] = domestic
             dns.update({"listen": f"127.0.0.1:{addr[1]}", "default-nameserver": ["127.0.0.1"],
                         "nameserver": ["rcode://refused"], "proxy-server-nameserver": domestic,
                         "direct-nameserver": domestic})
