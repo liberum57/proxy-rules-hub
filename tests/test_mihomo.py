@@ -208,13 +208,30 @@ class RealCoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with self.run_loopback_core(td, rules=out["rules"][-2:], proxies=nodes, **opts):
                 wait_for("first")
+                def selected(choice=None):
+                    c = http.client.HTTPConnection("127.0.0.1", ctl, timeout=2)
+                    try:
+                        if choice is not None:
+                            c.request("PUT", "/proxies/PROXY", json.dumps({"name": choice}))
+                            self.assertEqual(c.getresponse().status, 204)
+                        else:
+                            c.request("GET", "/proxies/PROXY")
+                            return json.load(c.getresponse())["now"]
+                    finally:
+                        c.close()
+                self.assertEqual(selected(), "REJECT")
+                selected("first")
                 first.offline.set()
                 wait_for("second")
+                self.assertEqual(selected(), "first")
+                selected("second")
                 first.offline.clear()
                 wait_for("first")
+                self.assertEqual(selected(), "second")
 
     def test_unsupported_udp_fails_closed(self):
         generated, = generate([{"proxies": [HOST]}])
+        generated["proxy-groups"][0]["proxies"] = [HOST["name"]]  # explicit manual selection
         tail = generated["rules"][-2:]
         # The positive control dials a loopback UDP listener. On Linux pin
         # the outbound socket to lo, independently of the runner's uplink.

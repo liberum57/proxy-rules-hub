@@ -1,12 +1,12 @@
 @echo off
 setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Sync-VergeScript.ps1" -Action update
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Sync-VergeScript.ps1" -Action update -ConfirmActivation
 set "ERR=%ERRORLEVEL%"
 echo.
 if "%ERR%"=="0" (
-  echo [DONE] Script file synced. Remember to click Reactivate Profile in Clash Verge Rev if updated.
+  echo [DONE] Completed. Check the status above.
 ) else (
-  echo [FAILED] Update aborted safely. Your existing Script.js was NOT modified.
+  echo [FAILED] Inspect the error and verify the active profile before continuing.
 )
 pause
 exit /b %ERR%

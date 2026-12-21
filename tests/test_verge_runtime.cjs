@@ -18,6 +18,9 @@ const empty = "rules:\n- MATCH,REJECT\ndns:\n  nameserver-policy: {}\n  ipv6: fa
 assert.equal(checkRuntime(script, daily).mode, "daily");
 assert.equal(checkRuntime(script, empty.replaceAll("\n", "\r\n")).mode, "empty");
 for (const drift of [
+  "tls: {}\n" + daily,
+  "external-ui: enabled\n" + daily,
+  "proxy-providers:\n  test: {}\n" + daily,
   daily.replace("#PROXY", "#DIRECT"),
   daily.replace(policies, "    geosite:cn:\n    - DIRECT\n    +.a.test:\n    - system"),
   daily.replace("  ipv6:", "  ipv6: true\n  ipv6:"),

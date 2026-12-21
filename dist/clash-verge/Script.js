@@ -1,45 +1,45 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: 86499d9240e6 | source-version: 6fc0ed6d
-// active-marker: DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT
+// rules-version: 649dc3960dad | source-version: 6fc0ed6d
+// active-marker: DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "86499d9240e6";
+const RULES_VERSION = "649dc3960dad";
 const SOURCE_VERSION = "6fc0ed6d";
-const ACTIVE_MARKER = "ver-86499d92.src-6fc0ed6d.rules.invalid";
+const ACTIVE_MARKER = "ver-649dc396.src-6fc0ed6d.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 
-const PROVIDER_INFO_EXCLUDE = "(?i:" + INFO_NODE_PATTERN + ")";
-const PROVIDER_EXCLUDE_TYPE = "Direct|Reject|RejectDrop|Compatible|Pass|PassRule|Rematch";
 const CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://1.12.12.12/dns-query#DIRECT"];
 const OVERSEAS_DOH = ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-query#PROXY"];
 
-const TEST_URL = "https://www.gstatic.com/generate_204";
+// Only explicit network adapters. Profile-level configuration is never copied.
+const PROTOCOLS = /^(ss|ssr|socks5|http|vmess|vless|snell|trojan|hysteria|hysteria2|wireguard|tuic|shadowquic|gost-relay|ssh|mieru|anytls|sudoku|masque|trusttunnel)$/;
+const RESERVED = /^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|REMATCH|GLOBAL|PROXY|DNS|故障转移|最低延迟|__proto__|constructor|prototype)$/i;
 
-function validNode(p) {
-  if (!p || typeof p.name !== "string" || !p.name.trim() || INFO_NODE_REGEX.test(p.name)) return false;
-  if (/^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|GLOBAL|PROXY|故障转移|最低延迟)$/i.test(p.name.trim())) return false;
-  const type = typeof p.type === "string" ? p.type.trim() : "";
-  return !!type && !/^(direct|reject|reject-drop|compatible|pass|pass-rule|rematch)$/i.test(type);
-}
-
-function uniqueList(arr) {
-  const seen = Object.create(null);
-  const out = [];
-  for (let i = 0; i < arr.length; i++) {
-    const item = arr[i];
-    if (item && !seen[item]) {
-      seen[item] = true;
-      out.push(item);
-    }
-  }
-  return out;
+function cleanNode(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.name !== "string") return null;
+  const name = p.name.trim();
+  if (!name || RESERVED.test(name) || INFO_NODE_REGEX.test(name) || /[\r\n\x00]/.test(name)) return null;
+  if (typeof p.type !== "string" || !PROTOCOLS.test(p.type)) return null;
+  if (typeof p.server !== "string" || !p.server.trim()) return null;
+  const port = p.port;
+  if (!((typeof port === "number" || typeof port === "string") && /^\d{1,5}$/.test(String(port))
+        && Number(port) > 0 && Number(port) <= 65535)) return null;
+  const node = {};
+  Object.keys(p).forEach(function (key) {
+    const k = key.toLowerCase().replace(/_/g, "-");
+    if (/^(__proto__|--proto--|prototype|constructor|dialer-proxy|interface-name|routing-mark|bind-address|ip-version|skip-cert-verify|certificate|private-key-path|ca|ca-str|client-cert|client-key|proxy-provider)$/.test(k)) return;
+    node[key] = p[key];
+  });
+  node.name = name;
+  node.port = Number(port);
+  return node;
 }
 
 // Preserve the first label and give later collisions a free label. Reserve the
 // original labels first so e.g. a real "SG [2]" keeps its existing identity.
 function subscriptionNodes(nodes) {
-  const valid = (Array.isArray(nodes) ? nodes : []).filter(validNode);
+  const valid = nodes.map(cleanNode).filter(Boolean);
   const reserved = Object.create(null);
   const next = Object.create(null);
   valid.forEach(function (node) { reserved[node.name] = true; });
@@ -56,92 +56,53 @@ function subscriptionNodes(nodes) {
   });
 }
 
-function main(config, profileName) {
-  if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
-  config.proxies = subscriptionNodes(config.proxies);
-  const realProxyNames = config.proxies.map(function (p) { return p.name; });
-  const providers = config["proxy-providers"];
-  const providerNames = providers && typeof providers === "object" && !Array.isArray(providers)
-    ? Object.keys(providers).filter(function (name) {
-        const p = providers[name];
-        if (name === "__proto__" || !p || !/^(http|file|inline)$/.test(p.type)) return false;
-        if (p.type === "inline") {
-          p.payload = subscriptionNodes(p.payload);
-          return p.payload.length > 0;
+function main(input, profileName) {
+  const isVerge = typeof globalThis !== "undefined" && globalThis.__verge_config__ === input;
+  try {
+    const src = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+    const candidates = Array.isArray(src.proxies) ? src.proxies.slice() : [];
+    const providers = src["proxy-providers"];
+    if (providers && typeof providers === "object" && !Array.isArray(providers)) {
+      Object.keys(providers).forEach(function (key) {
+        const p = providers[key];
+        if (p && p.type === "inline" && Array.isArray(p.payload)) {
+          p.payload.forEach(function (node) { candidates.push(node); });
         }
-        return p.type === "http" ? !!p.url : !!p.path;
-      }) : [];
-  const cleanProviders = {};
-  providerNames.forEach(function (n) { cleanProviders[n] = providers[n]; });
-  config["proxy-providers"] = cleanProviders;
-  const empty = !realProxyNames.length && !providerNames.length;
-  if (empty && typeof console !== "undefined" && typeof console.warn === "function") {
-    console.warn("订阅无有效节点，已阻止外网。请检查订阅。");
+      });
+    }
+    return personalConfig(subscriptionNodes(candidates), isVerge, !(isVerge && src.tun && src.tun.enable === false));
+  } catch (error) {
+    // Never return the airport object, even on malformed data.
+    return personalConfig([], isVerge, true);
   }
+}
 
-  // 2. 自适应构建极简策略组（1 节点 / 2+ 自建节点 / 多地区机场 / proxy-providers 订阅）
-  const proxyGroups = [];
-  const hasProviders = providerNames.length > 0;
-  const hasMultipleNodes = realProxyNames.length > 1 || hasProviders;
-
-  // 未保存选择时按订阅顺序主备切换。仍可固定节点或手选最低延迟。
-  const mainGroupProxies = hasMultipleNodes
-    ? ["故障转移", "最低延迟"].concat(realProxyNames) : realProxyNames.slice();
-
-  const mainGroup = {
-    name: "PROXY",
-    type: "select",
-    proxies: empty ? ["REJECT"] : mainGroupProxies,
-    "empty-fallback": "REJECT",
-  };
-  if (hasProviders) {
-    mainGroup.use = providerNames;
-    mainGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
-    mainGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
-  }
-  proxyGroups.push(mainGroup);
-
-  if (hasMultipleNodes) {
+function personalConfig(nodes, isVerge, tunEnabled) {
+  // Verge restores its own control plane and GUI TUN fields after the script.
+  const config = {proxies: nodes, "proxy-providers": {}};
+  const realProxyNames = nodes.map(function (p) { return p.name; });
+  const empty = !nodes.length;
+  // Keep the manual selection. Missing or removed choices must not change the exit silently.
+  const choices = ["REJECT"].concat(realProxyNames);
+  const proxyGroups = [{name: "PROXY", type: "select", proxies: choices, "empty-fallback": "REJECT"}];
+  if (nodes.length > 1) {
     function healthGroup(name, type, interval) {
       const group = {
-        name: name, type: type, url: TEST_URL, interval: interval,
+        name: name, type: type, proxies: realProxyNames.slice(),
+        url: "https://www.gstatic.com/generate_204", interval: interval,
         timeout: 5000, lazy: true, "expected-status": "204", "empty-fallback": "REJECT",
       };
       if (type === "url-test") group.tolerance = 50;
-      if (realProxyNames.length) group.proxies = realProxyNames.slice();
-      if (hasProviders) {
-        group.use = providerNames;
-        group["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
-        group["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
-      }
       return group;
     }
+    choices.push("故障转移", "最低延迟");
     proxyGroups.push(healthGroup("故障转移", "fallback", 120));
     proxyGroups.push(healthGroup("最低延迟", "url-test", 300));
   }
-
-  // 显式定义 GLOBAL 策略组（位于所有自定义组之后）：
-  // 1) 将 PROXY 置顶且不含 DIRECT，解决切到 Global（全局）模式时 Mihomo 默认把 DIRECT 排第一导致全局直连的问题；
-  // 2) 按顺序列出全部自定义策略组与真实节点/provider，确保 Clash Verge Rev / FlClash 面板完整展示且排序稳定。
-  const globalGroupProxies = proxyGroups.map(function (g) {
-    return g.name;
+  proxyGroups.push({
+    name: "GLOBAL", type: "select", "empty-fallback": "REJECT",
+    proxies: ["PROXY"].concat(choices.slice(1)),
   });
-  for (let i = 0; i < realProxyNames.length; i++) {
-    globalGroupProxies.push(realProxyNames[i]);
-  }
-  const globalGroup = {
-    name: "GLOBAL",
-    type: "select",
-    proxies: uniqueList(globalGroupProxies),
-    "empty-fallback": "REJECT",
-  };
-  if (hasProviders) {
-    globalGroup.use = providerNames;
-    globalGroup["exclude-filter"] = PROVIDER_INFO_EXCLUDE;
-    globalGroup["exclude-type"] = PROVIDER_EXCLUDE_TYPE;
-  }
-  proxyGroups.push(globalGroup);
-
   config["proxy-groups"] = proxyGroups;
 
   // 3. 接管 IPv6，停用 AAAA 应答，并按日检查 Geo 数据更新。
@@ -175,19 +136,7 @@ function main(config, profileName) {
     "skip-domain": ["+.io.mi.com", "dlg.io.mi.com", "+.push.apple.com", "ssh.github.com"],
   };
 
-  // Verge 先写入界面开关，再用这个全局对象调用 main。只信任宿主传入的开关。
-  // 裸脚本默认开启，FlClash 的 Android VPN 由客户端在脚本之后控制。
-  const isVerge = typeof globalThis !== "undefined" && globalThis.__verge_config__ === config;
-  const origTun = config.tun && typeof config.tun === "object" ? config.tun : {};
-  const tunConfig = {
-    enable: isVerge ? origTun.enable !== false : true,
-    "route-exclude-address": [],
-  };
-  if (typeof origTun.device === "string" && origTun.device.trim()) tunConfig.device = origTun.device;
-  if (typeof origTun.mtu === "number" && origTun.mtu > 0) tunConfig.mtu = origTun.mtu;
-  if (Object.prototype.hasOwnProperty.call(origTun, "dns-mode")) {
-    tunConfig["dns-mode"] = origTun["dns-mode"] === "hijack" ? "hijack" : "";
-  }
+  const tunConfig = {enable: tunEnabled, "route-exclude-address": []};
   tunConfig.stack = "mixed";
   tunConfig["inet4-address"] = ["198.18.0.1/30"];
   tunConfig["inet6-address"] = ["fdfe:dcba:9876::1/126"];
@@ -197,10 +146,6 @@ function main(config, profileName) {
   tunConfig["dns-hijack"] = ["any:53", "tcp://any:53"];
   config["tun"] = tunConfig;
 
-  // 机场只提供节点：清理订阅注入的 hosts、规则、旁路入站、网卡绑定与 NTP，不继承机场规则与 DNS。
-  ["hosts", "rule-providers", "sub-rules", "listeners", "tunnels", "ebpf", "routing-mark", "interface-name", "ntp"].forEach(function (k) {
-    delete config[k];
-  });
   config["allow-lan"] = false;
   let policies = {
     "+.ms": [
@@ -459,7 +404,7 @@ function main(config, profileName) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
@@ -487,7 +432,7 @@ function main(config, profileName) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",
@@ -579,8 +524,7 @@ function main(config, profileName) {
       " source=" + SOURCE_VERSION +
       " marker=" + ACTIVE_MARKER +
       " mode=" + (empty ? "empty" : "daily") +
-      " nodes=" + realProxyNames.length +
-      " providers=" + providerNames.length
+      " nodes=" + realProxyNames.length
     );
   }
   return config;

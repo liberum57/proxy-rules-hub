@@ -1,10 +1,19 @@
 ﻿# Check the installed Verge script and the production core without changing settings.
-param([switch]$FilesOnly)
+param([switch]$FilesOnly, [string]$ReferenceScript = "")
 
 $ErrorActionPreference = "Stop"
 $generated = Join-Path $PSScriptRoot "..\dist\clash-verge\Script.js"
 $vergeData = Join-Path $env:APPDATA "io.github.clash-verge-rev.clash-verge-rev"
 $installed = Join-Path $vergeData "profiles\Script.js"
+if ($ReferenceScript) {
+    $root = Split-Path -Parent $PSScriptRoot
+    $generated = (Resolve-Path -LiteralPath $ReferenceScript).Path
+    $oid = & git -C $root hash-object --no-filters -- $generated
+    $known = & git -C $root rev-list --objects origin/stable -- dist/clash-verge/Script.js
+    if ($LASTEXITCODE -ne 0 -or !$oid -or $known -cnotcontains "$oid dist/clash-verge/Script.js") {
+        throw "Expected reference from stable history."
+    }
+}
 $generatedText = (Get-Content -LiteralPath $generated -Raw -Encoding UTF8) -replace "\r\n", [char]10
 $installedText = (Get-Content -LiteralPath $installed -Raw -Encoding UTF8) -replace "\r\n", [char]10
 
@@ -19,12 +28,13 @@ function Format-Meta([string]$Text) {
 }
 
 $expectedMarker = [regex]::Match($generatedText, "active-marker:\s*(DOMAIN,ver-[a-f0-9]{8}\.src-[a-f0-9]{8}\.rules\.invalid,REJECT)").Groups[1].Value
-"Repository: " + (Format-Meta $generatedText)
+"Reference:  " + (Format-Meta $generatedText)
 "Installed:  " + (Format-Meta $installedText)
 if ($generatedText -cne $installedText) {
     throw "The installed global script differs. Run tools\Sync-VergeScript.ps1 (or apply the repository script in Clash Verge)."
 }
 "Global script matches."
+if (!$expectedMarker) { throw "Missing marker on reference." }
 if ($FilesOnly) { return }
 
 function Read-CoreJson([string]$Route) {
@@ -92,7 +102,7 @@ if ($expected.mode -eq "daily") {
     if (!$core.'geo-auto-update' -or $core.'geo-update-interval' -ne 24) {
         throw "Daily Geo updates are not active."
     }
-    if (@($proxies.PROXY.all).Count -gt 1) {
+    if (@($proxies.PROXY.all | Where-Object { $_ -ne "REJECT" }).Count -gt 1) {
         foreach ($kind in @("Fallback", "URLTest")) {
             $names = @($proxies.PROXY.all | Where-Object { $proxies.$_.type -eq $kind })
             if ($names.Count -ne 1 -or "DIRECT" -in $proxies.($names[0]).all) {
@@ -100,8 +110,15 @@ if ($expected.mode -eq "daily") {
             }
         }
     }
-    if ($proxies.PROXY.now -eq "REJECT") { Write-Warning "PROXY currently rejects traffic." }
-    if ($proxies.($proxies.PROXY.now).type -eq "URLTest") { Write-Warning "Automatic node selection is active." }
+    $selected = $proxies.PROXY.now
+    if (!$selected -or $selected -notin $proxies.PROXY.all -or !$proxies.$selected) { throw "Invalid PROXY selection." }
+    if ($selected -eq "REJECT") { Write-Warning "PROXY blocked. Choose your fixed node." }
+    elseif ($proxies.$selected.type -in @("Fallback","URLTest")) { Write-Warning "Optional automatic group selected." }
+    else { "PROXY is pinned to a manually selected node." }
+    foreach ($name in @("geoip.dat", "geosite.dat")) {
+        $db = Get-Item -LiteralPath (Join-Path $vergeData $name)
+        if (((Get-Date) - $db.LastWriteTime).TotalHours -gt 96) { Write-Warning "$name older than 96h. Check upstream." }
+    }
 }
 $activeRules = @((Read-CoreJson "/rules").rules)
 $liveMarkerEntry = $activeRules | Where-Object { $_.payload -match '^ver-[a-f0-9]{8}\.src-[a-f0-9]{8}\.rules\.invalid$' } | Select-Object -First 1

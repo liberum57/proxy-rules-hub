@@ -3,6 +3,7 @@ from pathlib import Path
 import http.client
 import re
 import time
+import ssl
 import urllib.error
 import urllib.request
 
@@ -22,6 +23,27 @@ JSD_GH_RE = re.compile(r"^https://([^/]+)/gh/([^/]+/[^/@]+)@([^/]+)/(.+)$")
 TRANSIENT_HTTP_CODES = {403, 408, 429, 500, 502, 503, 504}
 
 
+def shadowrocket_list_urls(profile):
+    """Collect list references only. General.update-url names a whole profile."""
+    domains, rules = set(), set()
+    section = ""
+    for raw in profile.splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line.lower()
+            continue
+        if section != "[rule]":
+            continue
+        fields = [part.strip() for part in line.split(",")]
+        kind = fields[0].upper()
+        if kind not in ("DOMAIN-SET", "RULE-SET"):
+            continue
+        if len(fields) < 3 or not fields[1].startswith("https://") or not fields[2]:
+            raise ValueError("Invalid Shadowrocket list reference")
+        (domains if kind == "DOMAIN-SET" else rules).add(fields[1])
+    return domains, rules
+
+
 def fallback_urls(url):
     """Derive secondary mirror and GitHub raw origin URLs for jsDelivr GitHub assets."""
     m = JSD_GH_RE.match(url)
@@ -39,6 +61,8 @@ def is_transient_error(exc):
     """Return True for transient CDN/edge/network errors (403/429/5xx/timeouts), False for 404/410/data errors."""
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in TRANSIENT_HTTP_CODES
+    if isinstance(getattr(exc, "reason", exc), ssl.SSLError):
+        return False
     return isinstance(exc, (OSError, http.client.HTTPException))
 
 
@@ -56,12 +80,17 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
                 with urllib.request.urlopen(req, timeout=timeout) as r:
                     if r.status != 200:
                         raise ValueError(f"HTTP {r.status} for {target}")
-                    return r.read().decode("utf-8", "ignore")
+                    data = r.read(12 * 1024 * 1024 + 1)
+                    if len(data) > 12 * 1024 * 1024:
+                        raise ValueError("oversized text resource")
+                    return data.decode("utf-8-sig")
             except Exception as exc:
                 if isinstance(exc, urllib.error.HTTPError):
                     exc.close()
                     if exc.code in (404, 410):
                         raise
+                if not is_transient_error(exc):
+                    raise
                 last_exc = exc
                 if attempt < attempts:
                     time.sleep(attempt * 2)
@@ -78,58 +107,75 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
                     return body, warn
                 except Exception:
                     continue
+        if is_transient_error(primary_exc):
+            raise TimeoutError(f"Sources unavailable for {url}") from primary_exc
         raise RuntimeError(f"Failed {url} after {attempts} attempts: {primary_exc}") from primary_exc
 
 
-def _probe_binary_once(url, timeout=15):
-    headers = {"User-Agent": "proxy-rules-hub-healthcheck/3.0"}
-    probes = [
-        ("HEAD", headers),
-        ("GET", {**headers, "Range": "bytes=0-255"}),
-        ("GET", headers),
-        ("GET", headers),
-    ]
-    for index, (method, request_headers) in enumerate(probes):
-        try:
-            req = urllib.request.Request(url, headers=request_headers, method=method)
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                if method == "HEAD":
-                    if response.status == 200 and int(response.headers.get("Content-Length") or 0) >= 100:
-                        return
-                    continue
-                if response.status not in (200, 206):
-                    raise ValueError(f"HTTP {response.status}")
-                sample = response.read(256)
-                if len(sample) < 100:
-                    raise ValueError(f"short payload ({len(sample)} bytes)")
-                if sample.lstrip().startswith(b"<"):
-                    raise ValueError("unexpected HTML/XML payload")
-                print(f"Verified via GET after HEAD fallback: {url}")
-                return
-        except (OSError, ValueError, http.client.HTTPException) as exc:
-            if isinstance(exc, urllib.error.HTTPError):
-                exc.close()
-                if exc.code in (404, 410):
-                    raise
-            if index == len(probes) - 1:
-                raise
-            time.sleep(2 ** index)
+def _varint(payload, pos):
+    value = 0
+    for shift in range(0, 64, 7):
+        if pos >= len(payload):
+            break
+        b = payload[pos]
+        value |= (b & 127) << shift
+        pos += 1
+        if not b & 128:
+            return value, pos
+    raise ValueError("invalid protobuf length")
 
 
-def check_binary(url, timeout=15):
-    """Verify binary GeoX assets with bounded GET fallback and secondary mirror confirmation on transient CDN errors."""
-    try:
-        _probe_binary_once(url, timeout=timeout)
-        return None
-    except Exception as primary_exc:
-        if is_transient_error(primary_exc):
-            for alt in fallback_urls(url):
-                try:
-                    _probe_binary_once(alt, timeout=timeout)
-                    return f"Primary CDN transient error for {url} ({primary_exc}); verified healthy via fallback {alt}"
-                except Exception:
-                    continue
-        raise RuntimeError(f"Binary check failed for {url}: {primary_exc}") from primary_exc
+def validate_geo(url, data):
+    if len(data) < 1024 or data.lstrip().startswith(b"<"):
+        raise ValueError("short or HTML Geo data")
+    if url.lower().endswith(".mmdb"):
+        if b"\xab\xcd\xefMaxMind.com" not in data[-131072:]:
+            raise ValueError("missing MMDB metadata")
+        return
+    # GeoSiteList and GeoIPList are repeated length-delimited entry messages.
+    pos, count, has_cn = 0, 0, False
+    while pos < len(data):
+        if data[pos] != 10:
+            raise ValueError("invalid DAT entry")
+        size, pos = _varint(data, pos + 1)
+        end = pos + size
+        if not size or end > len(data):
+            raise ValueError("truncated DAT")
+        has_cn |= data[pos:pos+4].upper() == b"\x0a\x02CN"
+        count += 1
+        pos = end
+    if not has_cn or count < 10:
+        raise ValueError("missing Geo entries")
+
+
+def _probe_binary_once(url, timeout=25):
+    request = urllib.request.Request(url, headers={"User-Agent": "proxy-rules-hub-healthcheck/4"})
+    with urllib.request.urlopen(request, timeout=timeout) as r:
+        if r.status != 200:
+            raise ValueError(f"unexpected HTTP {r.status}")
+        data = r.read(64 * 1024 * 1024 + 1)
+        if len(data) > 64 * 1024 * 1024:
+            raise ValueError("oversized Geo data")
+        if r.headers.get("Content-Length") and int(r.headers["Content-Length"]) != len(data):
+            raise http.client.IncompleteRead(b"")
+        validate_geo(url, data)
+
+
+def check_binary(url, timeout=25, allow_fallback=True):
+    targets = [url] + (fallback_urls(url) if allow_fallback else [])
+    for target in targets:
+        for attempt in range(3 if target == url and allow_fallback else 1):
+            try:
+                _probe_binary_once(target, timeout)
+                return None if target == url else f"Primary CDN unavailable for {url}, verified via {target}"
+            except Exception as exc:
+                if isinstance(exc, urllib.error.HTTPError):
+                    exc.close()
+                if not is_transient_error(exc):
+                    raise RuntimeError(f"Binary check failed for {target}: {exc}") from exc
+                if attempt < 2 and target == url and allow_fallback:
+                    time.sleep(2 ** attempt)
+    raise TimeoutError(f"Geo sources unavailable for {url}")
 
 
 def audit_sizes(public_lists, sources):

@@ -70,33 +70,30 @@ class ScriptPrivacyTests(unittest.TestCase):
             self.assertEqual(set(groups(out)), {"PROXY", "GLOBAL"})
             self.assertTrue(out["tun"]["enable"])
 
-    def test_shared_selector_and_provider_filters(self):
+    def test_only_materialized_nodes_and_user_selected_groups(self):
         remote = {"proxy-providers": {"sub": {"type": "http", "url": "https://example.invalid"}}}
-        good = dict(HOST, name="US CN2")
         single, mixed, provider, both = generate([
-            {"proxies": [HOST]}, {"proxies": [HOST, good, BLOCKED, dict(HOST, type="direct", name="ad")]},
+            {"proxies": [HOST]}, {"proxies": [HOST, BLOCKED, dict(HOST, type="direct", name="ad")]},
             remote, dict(remote, proxies=[HOST, BLOCKED])])
-        for out, names in [(single, ["SG-01"]), (mixed, ["SG-01", "US CN2", "hk-01"]),
-                           (provider, []), (both, ["SG-01", "hk-01"])]:
+        self.assertEqual(groups(provider)["PROXY"]["proxies"], ["REJECT"])
+        self.assertFalse(provider["geo-auto-update"])
+        self.assertNotIn("GEOIP,CN,DIRECT,no-resolve", provider["rules"])
+        self.assertEqual(mixed, both)
+        for out, names in [(single, ["SG-01"]), (mixed, ["SG-01", "hk-01"])]:
             g = groups(out)
             auto = ["故障转移", "最低延迟"] if out is not single else []
             self.assertEqual(list(g), ["PROXY", *auto, "GLOBAL"])
-            self.assertEqual(g["PROXY"]["proxies"], auto + names)
+            self.assertEqual(g["PROXY"]["proxies"], ["REJECT", *names, *auto])
             self.assertEqual(g["GLOBAL"]["proxies"][0], "PROXY")
-            if auto:
-                for group_name, kind in zip(auto, ["fallback", "url-test"]):
-                    self.assertEqual(g[group_name]["type"], kind)
-                    self.assertEqual(g[group_name].get("proxies", []), names)
-                    self.assertEqual(g[group_name]["expected-status"], "204")
-                self.assertEqual(g["故障转移"]["interval"], 120)
-                self.assertNotIn("tolerance", g["故障转移"])
+            for label, kind, interval in zip(auto, ["fallback", "url-test"], [120, 300]):
+                self.assertEqual(g[label]["type"], kind)
+                self.assertTrue(g[label]["lazy"])
+                self.assertEqual(g[label]["proxies"], names)
+                self.assertEqual(g[label]["interval"], interval)
             for group in g.values():
                 self.assertEqual(group["empty-fallback"], "REJECT")
-                self.assertNotIn("DIRECT", group.get("proxies", []))
-                self.assertNotIn("ad", group.get("proxies", []))
-                if out in (provider, both):
-                    self.assertEqual(group["use"], ["sub"])
-                    self.assertIn("Direct", group["exclude-type"])
+                self.assertNotIn("DIRECT", group["proxies"])
+                self.assertNotIn("use", group)
             self.assertIn("GEOSITE,category-ai-!cn,PROXY", out["rules"])
             for domain in build.AI_SUFFIXES:
                 self.assertIn(f"DOMAIN-SUFFIX,{domain},PROXY", out["rules"])
@@ -107,17 +104,17 @@ class ScriptPrivacyTests(unittest.TestCase):
         incoming = {"proxy-providers": {"local": {"type": "inline", "payload": [
             HOST, BLOCKED, dict(HOST, name="DIRECT", type="direct"), dict(HOST, name="expire soon")]}}}
         inline, multi = generate([incoming, {"proxies": [dict(HOST, name="ru-01"), dict(HOST, name="mo-02")]}])
-        self.assertEqual(inline["proxy-providers"]["local"]["payload"], [HOST, BLOCKED])
-        self.assertEqual(groups(inline)["PROXY"]["use"], ["local"])
-        self.assertEqual(groups(multi)["PROXY"]["proxies"], ["故障转移", "最低延迟", "ru-01", "mo-02"])
+        self.assertEqual(inline["proxies"], [HOST, BLOCKED])
+        self.assertEqual(inline["proxy-providers"], {})
+        self.assertEqual(groups(multi)["PROXY"]["proxies"], ["REJECT", "ru-01", "mo-02", "故障转移", "最低延迟"])
 
     def test_duplicate_nodes_keep_existing_labels_and_numerical_suffixes(self):
         nodes = [HOST, dict(HOST, port=10), dict(HOST, name="SG-01 [2]"), dict(HOST, port=11)]
         static, inline = generate([{"proxies": nodes}, {"proxy-providers": {
             "sub": {"type": "inline", "payload": nodes}}}])
         expected = ["SG-01", "SG-01 [3]", "SG-01 [2]", "SG-01 [4]"]
-        self.assertEqual(groups(static)["PROXY"]["proxies"], ["故障转移", "最低延迟"] + expected)
-        self.assertEqual([p["name"] for p in inline["proxy-providers"]["sub"]["payload"]], expected)
+        self.assertEqual(groups(static)["PROXY"]["proxies"], ["REJECT", *expected, "故障转移", "最低延迟"])
+        self.assertEqual([p["name"] for p in inline["proxies"]], expected)
         self.assertEqual([p["port"] for p in static["proxies"]], [9, 10, 9, 11])
 
     def test_verge_preserves_switch_and_policy_precedence(self):
@@ -183,12 +180,12 @@ class ScriptPrivacyTests(unittest.TestCase):
         self.assertFalse(out["allow-lan"])
         tun, dns = out["tun"], out["dns"]
         self.assertTrue(tun["enable"] and tun["strict-route"] and tun["auto-route"])
-        self.assertEqual(tun["device"], "Mihomo")
-        self.assertEqual(tun["mtu"], 1500)
+        self.assertNotIn("device", tun)
+        self.assertNotIn("mtu", tun)
         self.assertEqual(tun["route-exclude-address"], [])
         self.assertEqual(tun["dns-hijack"], ["any:53", "tcp://any:53"])
         self.assertEqual(tun["inet6-address"], ["fdfe:dcba:9876::1/126"])
-        self.assertNotEqual(tun["dns-mode"], "disabled")
+        self.assertNotIn("dns-mode", tun)
         self.assertFalse({"route-address", "exclude-package", "include-interface"} & tun.keys())
         self.assertEqual(dns["proxy-server-nameserver"], build.CN_DOH)
         self.assertEqual(dns["default-nameserver"], build.BOOTSTRAP)
@@ -196,6 +193,23 @@ class ScriptPrivacyTests(unittest.TestCase):
         self.assertNotIn("ecs=", json.dumps(dns))
         self.assertFalse(dns["use-system-hosts"])
         self.assertEqual(dns["nameserver"], build.REMOTE_DOH)
+
+    def test_hostile_metadata_and_switching_sources(self):
+        upstream = {k: {} for k in build.UNTRUSTED_SUBSCRIPTION_KEYS}
+        upstream.update({"future-field": True, "proxy-providers": {
+            "missing": {"type": "file", "path": "absent.yaml"},
+            "inline": {"type": "inline", "payload": [dict(HOST, **{
+                "dialer-proxy": "DIRECT", "interface-name": "bad", "routing-mark": 4,
+                "skip-cert-verify": True})], "override": {"udp": False}}}})
+        for verge in (False, True):
+            own, airport, own_again, invalid = generate([
+                {"proxies": [HOST]}, upstream, {"proxies": [HOST]},
+                {"proxies": [dict(HOST, type="dns"), dict(HOST, type="unknown"),
+                             dict(HOST, port=0), {"type": "http", "name": "incomplete"}]}], verge=verge)
+            self.assertEqual(own, airport)
+            self.assertEqual(own_again, own)
+            self.assertEqual(invalid["proxies"], [])
+            self.assertEqual(invalid["dns"]["nameserver"], ["rcode://success"])
 
     def test_udp_fallthrough_and_daily_routing(self):
         meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))
@@ -319,4 +333,18 @@ class MobileAndWindowsToolsTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+            self.assertEqual(installed.read_text("utf8"), old_js)
+            # No older copy exists. Never undo a rollback by treating pre-rollback as next.
+            again = subprocess.run(rb.args, capture_output=True, timeout=30)
+            self.assertNotEqual(again.returncode, 0)
+            self.assertEqual(installed.read_text("utf8"), old_js)
+            # A missing core or node must leave the installed version untouched.
+            check = subprocess.run(ok.args[:-1], capture_output=True, timeout=30)
+            self.assertNotEqual(check.returncode, 0)
+            no_node = subprocess.run(ok.args, capture_output=True, timeout=30,
+                                     env={**os.environ, "PATH": os.environ["SystemRoot"] + r"\System32"})
+            self.assertNotEqual(no_node.returncode, 0)
+            self.assertEqual(installed.read_text("utf8"), old_js)
+            (profiles / "Script.js.sync.lock").touch()
+            self.assertNotEqual(subprocess.run(ok.args, capture_output=True, timeout=30).returncode, 0)
             self.assertEqual(installed.read_text("utf8"), old_js)

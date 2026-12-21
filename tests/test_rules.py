@@ -41,50 +41,39 @@ class BinaryAndTextHealthTests(unittest.TestCase):
     @mock.patch("audit.time.sleep")
     @mock.patch("audit.urllib.request.urlopen")
     def test_cdn_fallback_is_bounded(self, get, sleep):
-        get.return_value = self.response(200, "1024")
+        valid = b"\x0a\x68\x0a\x02CN" + bytes(100)
+        get.return_value = self.response(200, sample=valid * 10)
         self.assertIsNone(audit.check_binary(self.url))
         self.assertEqual(get.call_count, 1)
-        self.assertEqual(get.call_args.args[0].get_method(), "HEAD")
-
-        for head in (self.http_error(self.url, 403, "Forbidden"), self.response(200), self.response(200, "12")):
-            get.reset_mock()
-            sample = self.response(206)
-            get.side_effect = [head, sample]
-            self.assertIsNone(audit.check_binary(self.url))
-            self.assertEqual(get.call_args.args[0].get_header("Range"), "bytes=0-255")
-            sample.read.assert_called_once_with(256)
-
-        get.side_effect = [
-            self.http_error(self.url, 403, "Forbidden"),
-            self.http_error(self.url, 403, "Forbidden"),
-            self.response(200),
-        ]
-        self.assertIsNone(audit.check_binary(self.url))
-        self.assertFalse(get.call_args.args[0].has_header("Range"))
+        self.assertEqual(get.call_args.args[0].get_method(), "GET")
+        get.return_value.read.assert_called_once()
+        with self.assertRaises(ValueError):
+            audit.validate_geo(self.url, valid * 10 + b"\x0a\x7f")
+        with self.assertRaises(ValueError):
+            audit.validate_geo("sample.mmdb", bytes(4096))
 
     @mock.patch("audit.time.sleep")
     @mock.patch("audit.urllib.request.urlopen")
     def test_persistent_failures_and_invalid_assets_still_fail(self, get, sleep):
-        denied = self.http_error(self.url, 403, "Forbidden")
-        for failure in (
-            denied,
-            TimeoutError(),
-            self.response(200, sample=b"SHORT"),
-            self.response(200, sample=b"<html>" + bytes(200)),
-        ):
+        for bad in (b"SHORT", b"<html>" + bytes(2048), bytes(2048)):
             get.reset_mock()
-            get.side_effect = [denied, failure, failure, failure]
+            get.return_value = self.response(200, str(len(bad)), bad)
             with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
-                audit.check_binary(self.url)
-            self.assertEqual(get.call_count, 4)
+                audit.check_binary(self.jsd_url)
+            self.assertEqual(get.call_count, 1)
+        get.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            audit.check_binary(self.jsd_url)
+        import ssl
+        self.assertFalse(audit.is_transient_error(ssl.SSLCertVerificationError()))
 
     @mock.patch("audit.time.sleep")
     @mock.patch("audit.urllib.request.urlopen")
     def test_transient_jsdelivr_403_cross_checks_mirror_while_404_hard_fails(self, get, sleep):
         err403 = self.http_error(self.jsd_url, 403, "Forbidden")
-        get.side_effect = [err403, err403, err403, err403, self.response(200, "2048")]
+        valid = (b"\x0a\x68\x0a\x02CN" + bytes(100)) * 10
+        get.side_effect = [err403] * 3 + [self.response(200, sample=valid)]
         warn = audit.check_binary(self.jsd_url)
-        self.assertIsNotNone(warn)
         self.assertIn("fastly.jsdelivr.net", warn)
 
         # HTTP 404 means the upstream file is gone and must fail immediately without mirror masking.
@@ -232,6 +221,16 @@ class GeneratedDistRegressionTests(unittest.TestCase):
                     f"Archived upstream blackmatrix7/ios_rule_script found in {path}",
                 )
 
+    def test_shadowrocket_update_url_is_not_a_rule_set(self) -> None:
+        profile = self._read("shadowrocket/rules.conf")
+        self.assertIn("update-url = " + builder.SHADOWROCKET_UPDATE_URL, profile)
+        domains, rules = audit.shadowrocket_list_urls(profile)
+        self.assertEqual((len(domains), len(rules)), (2, 6))
+        self.assertEqual(domains | rules, set(builder.SHADOWROCKET_RULES_URLS.values()))
+        self.assertNotIn(builder.SHADOWROCKET_UPDATE_URL, domains | rules)
+        with self.assertRaises(ValueError):
+            audit.shadowrocket_list_urls("[Rule]\nRULE-SET,,DIRECT")
+
     def test_upstream_safety_and_first_match(self) -> None:
         sources = builder.SHADOWROCKET_RULES_URLS
         self.assertEqual(set(audit.BASELINES), set(sources))
@@ -276,7 +275,7 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         )
 
         self.assertNotIn("proxy-server-nameserver-policy", js)
-        self.assertIn("exclude-filter", js)
+        self.assertNotIn("group.use", js)
         self.assertNotIn("ensureDirectTag", js)
         self.assertNotIn("AI 专用", js)
         self.assertIn('healthGroup("故障转移", "fallback", 120)', js)
@@ -329,8 +328,15 @@ class GeneratedDistRegressionTests(unittest.TestCase):
     def test_ci_workflow_is_slimmed_and_mirror_agnostic(self) -> None:
         wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
         self.assertNotIn(r"cdn\.jsdelivr\.net/gh/", wf, "CI repo regex must not hardcode cdn.jsdelivr.net")
-        self.assertIn(r"/gh/([^/]+/[^/@]+)@", wf)
+        self.assertIn(r"/gh/([^/]+/[^/@]+)@", (ROOT / "scripts/health.py").read_text("utf8"))
         self.assertIn("dist/clash-verge/Script.js", wf)
+        self.assertIn("needs: [build, guard-tests]", wf)
+        self.assertIn("HEAD:refs/heads/stable", wf)
+        self.assertIn("needs.build.outputs.digest", wf)
+        self.assertIn("name=verified-rules", wf)
+        self.assertIn("scripts/health.py", wf)
+        self.assertNotIn("BUILD_RESULT", wf)
+        self.assertIn("/stable/", builder.SHADOWROCKET_UPDATE_URL)
         self.assertIn("dist/shadowrocket/rules.conf", wf)
         self.assertIn("Secret & personal email leak safety check", wf)
         # Weekly schedule (Monday) instead of daily noisy cron

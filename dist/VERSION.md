@@ -6,11 +6,11 @@
 
 | 客户端 | 产物文件 | `rules-version` | 运行态生效标记（客户端规则列表第 3 条） |
 | --- | --- | --- | --- |
-| Clash Verge Rev / FlClash | `dist/clash-verge/Script.js` | `86499d9240e6` | `DOMAIN,ver-86499d92.src-6fc0ed6d.rules.invalid,REJECT` |
-| Shadowrocket | `dist/shadowrocket/rules.conf` | `754ff48ba477` | `DOMAIN,ver-754ff48b.src-6fc0ed6d.rules.invalid,REJECT` |
+| Clash Verge Rev / FlClash | `dist/clash-verge/Script.js` | `649dc3960dad` | `DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT` |
+| Shadowrocket | `dist/shadowrocket/rules.conf` | `45ef592482cb` | `DOMAIN,ver-45ef5924.src-6fc0ed6d.rules.invalid,REJECT` |
 
 ## 如何一眼确认已更新并生效
 
-1. **核对共同规则源**：三端运行态生效标记中的 `src-xxxxxxxx` 一致，说明 `custom.yaml` 个人分流完全同步。
-2. **核对各端产物版本**：对比该端生效标记中的 `ver-xxxxxxxx`（即上表 `rules-version` 前 8 位），确认客户端内核已经重新加载而不是仅保存在磁盘。
+1. **核对共同规则源**：三端运行态生效标记中的 `src-xxxxxxxx` 一致，说明自定义域名列表指纹一致。
+2. **核对各端产物版本**：对比该端生效标记中的 `ver-xxxxxxxx`（即上表 `rules-version` 前 8 位），并结合当前策略和连接记录核对实际生效情况。正常模式与空订阅共用标记。
 3. **Windows 快捷核对**：运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\Test-VergeScriptSync.ps1`，同时比对仓库、本机全局脚本与运行中 Mihomo 内核的生效标记。

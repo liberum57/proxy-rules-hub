@@ -42,8 +42,17 @@ function Get-NetFirewallRule($PolicyStore,$ErrorAction) {
 }
 function Get-NetFirewallAddressFilter($ErrorAction) {
     $addrs = if (($script:case -eq "current" -or ($script:case -eq "changed" -and $script:events -contains "add"))) { Get-BlockedLocalAddresses $false } else { @("old") }
-    [pscustomobject]@{LocalAddress=$addrs}
+    [pscustomobject]@{LocalAddress=$addrs;RemoteAddress=$(if ($script:narrow -eq "address") { "192.0.2.1" } else { "Any" })}
 }
+$script:narrow = ""
+function Get-NetFirewallPortFilter($ErrorAction) {
+    [pscustomobject]@{Protocol=$(if ($script:narrow -eq "port") {"TCP"} else {"Any"});LocalPort="Any";RemotePort="Any"}
+}
+function Get-NetFirewallInterfaceFilter($ErrorAction) {
+    [pscustomobject]@{InterfaceAlias=$(if ($script:narrow -eq "nic") {"WiFi"} else {"Any"})}
+}
+function Get-NetFirewallInterfaceTypeFilter($ErrorAction) { [pscustomobject]@{InterfaceType="Any"} }
+function Get-NetFirewallServiceFilter($ErrorAction) { [pscustomobject]@{Service="Any"} }
 function Get-NetFirewallApplicationFilter($ErrorAction) {
     [pscustomobject]@{Program=$testPath}
 }
@@ -65,12 +74,19 @@ foreach ($scenario in @("empty", "partial", "add-failed", "current", "changed", 
     if ($failed -ne $expectedFailure) { throw "Unexpected result for $scenario (failure=$failed): $why" }
     $expected = switch ($scenario) {
         "changed" { "add,remove" }
-        "verify-after-add" { "add,remove" }
+        "verify-after-add" { "add" }
         "partial" { "add" }
         "add-failed" { "add" }
         default { "" }
     }
     if (($script:events -join ",") -ne $expected) { throw "Unexpected writes for $scenario -> $script:events" }
+}
+$script:case = "current"
+foreach ($script:narrow in @("address","port","nic")) {
+    $failed = $false
+    try { Sync-FirewallRules -Cfg $cfg -RegisterTask $false -VerifyOnly $true }
+    catch { $failed = $_.Exception.Message -like 'Scan incomplete*' }
+    if (!$failed) { throw "Missed restricted filter: $script:narrow" }
 }
 if ((Get-ProtectionPriority 'C:\mock\ChatGPT.exe') -ge (Get-ProtectionPriority 'C:\mock\git.exe')) {
     throw "Desktop apps must be protected first"

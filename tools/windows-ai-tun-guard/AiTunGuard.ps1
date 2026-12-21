@@ -247,10 +247,39 @@ function Install-GuardFiles($Cfg) {
     $files = [ordered]@{}
     $files[$InstalledConfig] = [Text.Encoding]::UTF8.GetBytes(($frozen | ConvertTo-Json))
     $files[$InstalledScript] = [IO.File]::ReadAllBytes($ScriptFullPath)
+    $old = @{}
     foreach ($dest in $files.Keys) {
+        if (Test-Path -LiteralPath $dest) {
+            Assert-ProtectedPath $dest $false
+            $old[$dest] = [IO.File]::ReadAllBytes($dest)
+        }
+    }
+    if ($old.Count -eq 2) {
+        foreach ($dest in $files.Keys) { Write-GuardFile "$dest.previous" $old[$dest] }
+    }
+    $changed = @()
+    try {
+        foreach ($dest in $files.Keys) {
+            $changed += $dest
+            Write-GuardFile $dest $files[$dest]
+        }
+        Assert-GuardFiles
+    } catch {
+        foreach ($dest in $changed) {
+            if ($old.ContainsKey($dest)) { Write-GuardFile $dest $old[$dest] }
+            elseif (Test-Path -LiteralPath $dest) {
+                Assert-ProtectedPath $dest $false
+                Remove-Item -LiteralPath $dest -Force
+            }
+        }
+        throw
+    }
+}
+
+function Write-GuardFile([string]$Dest, [byte[]]$Bytes) {
         $tmp = Join-Path $InstallDir ([IO.Path]::GetRandomFileName())
         try {
-            [IO.File]::WriteAllBytes($tmp, $files[$dest])
+            [IO.File]::WriteAllBytes($tmp, $Bytes)
             $fileAcl = Get-Acl -LiteralPath $tmp
             $fileAcl.SetOwner([Security.Principal.SecurityIdentifier]::new("S-1-5-32-544"))
             Set-Acl -LiteralPath $tmp -AclObject $fileAcl -ErrorAction Stop
@@ -265,7 +294,21 @@ function Install-GuardFiles($Cfg) {
         } finally {
             if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
         }
-    }
+}
+
+function Enter-GuardLock {
+    # Use the protected parent so the same lock also covers first install and uninstall.
+    $path = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "AI-TUN-Guard.sync.lock"
+    $end = (Get-Date).AddSeconds(90)
+    do {
+        try {
+            return [IO.FileStream]::new($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+                [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+        } catch [IO.IOException] {
+            if ((Get-Date) -ge $end) { throw "Another Guard operation is active." }
+            Start-Sleep -Milliseconds 400
+        }
+    } while ($true)
 }
 
 function Assert-GuardFiles {
@@ -408,10 +451,18 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
     # Batch association lookups. Some hosts deny bulk reads, so fall back per missing ID.
     $apps = @{}
     $addresses = @{}
+    $ports = @{}
+    $adapters = @{}
+    $types = @{}
+    $services = @{}
     if ($existingRules.Count -gt 1) {
         try {
             Get-NetFirewallApplicationFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $apps[$_.InstanceID] = $_ }
             Get-NetFirewallAddressFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $addresses[$_.InstanceID] = $_ }
+            Get-NetFirewallPortFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $ports[$_.InstanceID] = $_ }
+            Get-NetFirewallInterfaceFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $adapters[$_.InstanceID] = $_ }
+            Get-NetFirewallInterfaceTypeFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $types[$_.InstanceID] = $_ }
+            Get-NetFirewallServiceFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $services[$_.InstanceID] = $_ }
         } catch { Write-Verbose "Using per-rule filter lookups for remaining instances." }
     }
     foreach ($rule in $existingRules) {
@@ -419,6 +470,14 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
         $addrFilter = $addresses[$rule.InstanceID]
         if (!$appFilter) { $appFilter = $rule | Get-NetFirewallApplicationFilter -ErrorAction Stop }
         if (!$addrFilter) { $addrFilter = $rule | Get-NetFirewallAddressFilter -ErrorAction Stop }
+        $portFilter = $ports[$rule.InstanceID]
+        $nicFilter = $adapters[$rule.InstanceID]
+        $typeFilter = $types[$rule.InstanceID]
+        $serviceFilter = $services[$rule.InstanceID]
+        if (!$portFilter) { $portFilter = $rule | Get-NetFirewallPortFilter -ErrorAction Stop }
+        if (!$nicFilter) { $nicFilter = $rule | Get-NetFirewallInterfaceFilter -ErrorAction Stop }
+        if (!$typeFilter) { $typeFilter = $rule | Get-NetFirewallInterfaceTypeFilter -ErrorAction Stop }
+        if (!$serviceFilter) { $serviceFilter = $rule | Get-NetFirewallServiceFilter -ErrorAction Stop }
         $progPath = if ($appFilter -and $appFilter.Program) { [string]$appFilter.Program } else { "" }
         $key = $progPath.ToLowerInvariant()
         $ruleAddrSig = if ($addrFilter -and $addrFilter.LocalAddress) { (@($addrFilter.LocalAddress) | Sort-Object) -join "|" } else { "" }
@@ -430,7 +489,14 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
             ($rule.Direction -eq "Outbound") -and
             ($rule.Action -eq "Block") -and
             ($rule.Profile -eq "Any") -and
-            ($ruleAddrSig -eq $expectedAddrSig)
+            ($ruleAddrSig -eq $expectedAddrSig) -and
+            ((@($addrFilter.RemoteAddress) -join ",") -eq "Any") -and
+            ($portFilter.Protocol -in @("Any", "256")) -and
+            ((@($portFilter.LocalPort) -join ",") -eq "Any") -and
+            ((@($portFilter.RemotePort) -join ",") -eq "Any") -and
+            ((@($nicFilter.InterfaceAlias) -join ",") -eq "Any") -and
+            ((@($typeFilter.InterfaceType) -join ",") -eq "Any") -and
+            ($serviceFilter.Service -eq "Any")
         )
 
         if ($isMatching) {
@@ -487,6 +553,8 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
 
     $removed = 0
     if (-not $script:ScanFailed -and $staleRules.Count -gt 0) {
+        # PersistentStore may accept the replacement before policy actually applies it.
+        Sync-FirewallRules -Cfg $Cfg -RegisterTask $false -VerifyOnly $true
         foreach ($sr in $staleRules) {
             $sr | Remove-NetFirewallRule -ErrorAction Stop
             $removed++
@@ -541,7 +609,7 @@ function Uninstall-Guard {
 
     if (Test-Path -LiteralPath $InstallDir) {
         Assert-ProtectedPath $InstallDir $true
-        foreach ($file in @($InstalledConfig, $InstalledScript)) {
+        foreach ($file in @($InstalledConfig, $InstalledScript, "$InstalledConfig.previous", "$InstalledScript.previous")) {
             if (Test-Path -LiteralPath $file) {
                 Assert-ProtectedPath $file $false
                 Remove-Item -LiteralPath $file -Force -ErrorAction Stop
@@ -633,12 +701,20 @@ function Show-Status($Cfg) {
     }
 }
 
+$guardLock = $null
+try {
+if ($Action -notin @("status", "dryrun")) {
+    Assert-Admin
+    $guardLock = Enter-GuardLock
+}
 if ($Action -in @("sync", "monitor")) {
     Assert-Admin
     if ($ScriptFullPath -ne $InstalledScript -or $ConfigPath -ne $InstalledConfig -or $UserProfilePath) {
         throw "Untrusted legacy sync path. Run enable once as administrator."
     }
     Assert-GuardFiles
+    $ownName = if ($Action -eq "sync") { $TaskName } else { $MonitorName }
+    if ((Get-ScheduledTask -TaskName $ownName -TaskPath "\" -ErrorAction Stop).State -eq "Disabled") { return }
 }
 if ($Action -eq "verify") {
     Test-GuardInstallation
@@ -687,4 +763,7 @@ switch ($Action) {
     default {
         Show-Status -Cfg $cfg
     }
+}
+} finally {
+    if ($null -ne $guardLock) { $guardLock.Dispose() }
 }
