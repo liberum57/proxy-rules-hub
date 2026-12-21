@@ -9,9 +9,9 @@ if ($ReferenceScript) {
     $root = Split-Path -Parent $PSScriptRoot
     $generated = (Resolve-Path -LiteralPath $ReferenceScript).Path
     $oid = & git -C $root hash-object --no-filters -- $generated
-    $known = & git -C $root rev-list --objects origin/stable -- dist/clash-verge/Script.js
+    $known = & git -C $root rev-list --objects origin/main -- dist/clash-verge/Script.js
     if ($LASTEXITCODE -ne 0 -or !$oid -or $known -cnotcontains "$oid dist/clash-verge/Script.js") {
-        throw "Expected reference from stable history."
+        throw "Expected reference from main history."
     }
 }
 $generatedText = (Get-Content -LiteralPath $generated -Raw -Encoding UTF8) -replace "\r\n", [char]10

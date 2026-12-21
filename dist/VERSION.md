@@ -6,8 +6,8 @@
 
 | 客户端 | 产物文件 | `rules-version` | 运行态生效标记（客户端规则列表第 3 条） |
 | --- | --- | --- | --- |
-| Clash Verge Rev / FlClash | `dist/clash-verge/Script.js` | `649dc3960dad` | `DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT` |
-| Shadowrocket | `dist/shadowrocket/rules.conf` | `45ef592482cb` | `DOMAIN,ver-45ef5924.src-6fc0ed6d.rules.invalid,REJECT` |
+| Clash Verge Rev / FlClash | `dist/clash-verge/Script.js` | `b9e54ab3f408` | `DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT` |
+| Shadowrocket | `dist/shadowrocket/rules.conf` | `754ff48ba477` | `DOMAIN,ver-754ff48b.src-6fc0ed6d.rules.invalid,REJECT` |
 
 ## 如何一眼确认已更新并生效
 

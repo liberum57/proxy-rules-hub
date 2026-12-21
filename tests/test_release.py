@@ -2,7 +2,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import tempfile
 from unittest import TestCase, mock
 import contextlib
 import io
@@ -10,6 +9,7 @@ import io
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_public
+import ci_assets
 import health
 
 
@@ -43,13 +43,64 @@ class ReleaseTests(TestCase):
             if name == "direct_domain_set":
                 return set(services["domestic"]), None
             return set(services["overseas"] + services["ai"]), None
-        with tempfile.TemporaryDirectory() as tmp, mock.patch("health.probe", side_effect=fake):
-            for previous, persistent in [(set(), "false"), ({"geoip"}, "true")]:
-                out = Path(tmp) / persistent
-                with mock.patch.dict(os.environ, GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=""), \
+        with mock.patch("health.probe", side_effect=fake):
+            for previous, status, label in [(set(), 0, "geoip"), ({"geoip"}, 1, "ongoing-geoip"),
+                                            ({"ongoing-geoip"}, 0, "ongoing-geoip"), ({"other"}, 0, "geoip")]:
+                out = io.StringIO()
+                with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
                         mock.patch("health.previous_warnings", return_value=previous), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(health.run(), 0)
-                self.assertIn("degraded=true", out.read_text("utf8"))
-                self.assertIn("persistent=" + persistent, out.read_text("utf8"))
-        self.assertEqual(profiles.call_count, 2)
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(health.run(), status)
+                self.assertIn("::warning title=Resource unavailable::" + label, out.getvalue())
+        self.assertEqual(profiles.call_count, 4)
+
+    @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
+    def test_only_actionable_failures_trigger_notifications(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(health.report("audit", [], set(), notes=["size changed", "metadata timeout"]), 0)
+            self.assertEqual(health.report("audit", ["AI traffic went direct"], set()), 1)
+            with mock.patch("health.previous_warnings", return_value={"ongoing-geoip"}):
+                self.assertEqual(health.report("audit", ["invalid TLS"], {"geoip"}), 1)
+                self.assertEqual(health.report("audit", [], {"geosite"}), 0)
+
+    @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_RUN_ID="10")
+    @mock.patch("health.api")
+    def test_previous_annotations_use_check_url_and_correct_job(self, api):
+        api.side_effect = [{"workflow_runs": [{"id": 10, "conclusion": "in_progress"},
+                                              {"id": 9, "conclusion": "cancelled"},
+                                              {"id": 8, "conclusion": "success"}]},
+                           {"jobs": [{"name": "guard-tests"}, {"name": "daily-build",
+                                      "check_run_url": "https://api.github.com/check-runs/123"}]},
+                           [{"title": "Resource unavailable", "message": "mihomo"},
+                            {"title": "Other warning", "message": "geoip"}]]
+        self.assertEqual(health.previous_warnings("daily-build"), {"mihomo"})
+        self.assertIn("/check-runs/123/", api.call_args.args[0])
+
+    @mock.patch("ci_assets.time.sleep")
+    @mock.patch("ci_assets._probe_binary_once")
+    def test_asset_retry_and_integrity(self, get, sleep):
+        get.side_effect = [TimeoutError(), TimeoutError(), b"verified"]
+        self.assertEqual(ci_assets.download("geoip"), b"verified")
+        self.assertEqual(get.call_count, 3)
+        get.side_effect = ValueError("bad data")
+        with self.assertRaises(ValueError):
+            ci_assets.download("geosite")
+        self.assertEqual(get.call_count, 4)
+        with mock.patch("ci_assets.urllib.request.urlopen") as request, \
+                mock.patch.dict(os.environ, MIHOMO_SHA256="0" * 64):
+            request.return_value.__enter__.return_value.read.return_value = b"corrupt"
+            with self.assertRaisesRegex(ValueError, "digest"):
+                ci_assets.download_core("https://example.invalid/test.gz")
+
+    @mock.patch("ci_assets.download", side_effect=TimeoutError())
+    def test_release_never_skips_native_coverage(self, download):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, RUNNER_TEMP=tmp,
+                GITHUB_EVENT_NAME="push", GITHUB_OUTPUT=tmp + "/output", GITHUB_ENV=tmp + "/env"):
+            with self.assertRaises(TimeoutError):
+                ci_assets.prepare()
+            os.environ["GITHUB_EVENT_NAME"] = "schedule"
+            with contextlib.redirect_stdout(io.StringIO()):
+                ci_assets.prepare()
+            self.assertIn("unavailable=mihomo,geoip,geosite", (Path(tmp) / "output").read_text("utf8"))
+            self.assertNotIn("REQUIRE_MIHOMO_TESTS=1", (Path(tmp) / "env").read_text("utf8"))

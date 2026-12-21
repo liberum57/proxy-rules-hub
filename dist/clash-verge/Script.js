@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: 649dc3960dad | source-version: 6fc0ed6d
-// active-marker: DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT
+// rules-version: b9e54ab3f408 | source-version: 6fc0ed6d
+// active-marker: DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "649dc3960dad";
+const RULES_VERSION = "b9e54ab3f408";
 const SOURCE_VERSION = "6fc0ed6d";
-const ACTIVE_MARKER = "ver-649dc396.src-6fc0ed6d.rules.invalid";
+const ACTIVE_MARKER = "ver-b9e54ab3.src-6fc0ed6d.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -16,6 +16,32 @@ const OVERSEAS_DOH = ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-qu
 const PROTOCOLS = /^(ss|ssr|socks5|http|vmess|vless|snell|trojan|hysteria|hysteria2|wireguard|tuic|shadowquic|gost-relay|ssh|mieru|anytls|sudoku|masque|trusttunnel)$/;
 const RESERVED = /^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|REMATCH|GLOBAL|PROXY|DNS|故障转移|最低延迟|__proto__|constructor|prototype)$/i;
 
+// Translate common node aliases and prefer explicit certificate pins over skip-cert-verify.
+// A certificate pin is distinct from the browser-like client-fingerprint.
+function normalizeNodeTLS(node) {
+  const v = node.type === "vmess" || node.type === "vless";
+  if (!v && !/^(http|trojan|hysteria|hysteria2|tuic|anytls|masque|trusttunnel|gost-relay|shadowquic)$/.test(node.type)) return true;
+  const field = v ? "servername" : "sni";
+  const alias = v ? node.sni : node.servername;
+  if (!node[field] && typeof alias === "string" && /^[a-z0-9][a-z0-9.-]*$/i.test(alias.trim())) {
+    node[field] = alias.trim();
+  }
+  if (node.type === "hysteria2" && !node.fingerprint) {
+    const pin = node.pinSHA256 || node["pin-sha256"];
+    if (pin) {
+      if (typeof pin !== "string") return false;
+      const hex = pin.trim().replace(/:/g, "");
+      if (!/^[a-f0-9]{64}$/i.test(hex)) return false;
+      node.fingerprint = hex.toLowerCase();
+    }
+  }
+  // When a node provides an explicit SHA-256 certificate pin, never weaken it with skip-cert-verify.
+  if (typeof node.fingerprint === "string" && node.fingerprint.trim()) {
+    delete node["skip-cert-verify"];
+  }
+  return true;
+}
+
 function cleanNode(p) {
   if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.name !== "string") return null;
   const name = p.name.trim();
@@ -26,14 +52,21 @@ function cleanNode(p) {
   if (!((typeof port === "number" || typeof port === "string") && /^\d{1,5}$/.test(String(port))
         && Number(port) > 0 && Number(port) <= 65535)) return null;
   const node = {};
+  let skipCertVerify;
   Object.keys(p).forEach(function (key) {
     const k = key.toLowerCase().replace(/_/g, "-");
-    if (/^(__proto__|--proto--|prototype|constructor|dialer-proxy|interface-name|routing-mark|bind-address|ip-version|skip-cert-verify|certificate|private-key-path|ca|ca-str|client-cert|client-key|proxy-provider)$/.test(k)) return;
+    if (k === "skip-cert-verify") {
+      if (typeof p[key] === "boolean") skipCertVerify = p[key];
+      return;
+    }
+    if (/^(__proto__|--proto--|prototype|constructor|dialer-proxy|interface-name|routing-mark|bind-address|ip-version|certificate|private-key-path|ca|ca-str|client-cert|client-key|proxy-provider)$/.test(k)) return;
     node[key] = p[key];
   });
+  if (skipCertVerify === true) node["skip-cert-verify"] = true;
+  else if (skipCertVerify === false) node["skip-cert-verify"] = false;
   node.name = name;
   node.port = Number(port);
-  return node;
+  return normalizeNodeTLS(node) ? node : null;
 }
 
 // Preserve the first label and give later collisions a free label. Reserve the
@@ -404,7 +437,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
@@ -432,7 +465,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-649dc396.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",

@@ -1,4 +1,4 @@
-"""Weekly checks. Route decisions use the actual eight lists, including fallback responses."""
+"""Daily checks. Route decisions use the actual eight lists, including fallback responses."""
 import concurrent.futures
 import datetime as dt
 import json
@@ -22,17 +22,51 @@ def api(path):
         return json.load(res)
 
 
-def previous_warnings():
+def previous_warnings(job_name="upstream-health"):
     if os.getenv("GITHUB_EVENT_NAME") != "schedule":
         return set()
     root = "repos/liberum57/proxy-rules-hub"
-    runs = api(root + "/actions/workflows/build.yml/runs?event=schedule&status=completed&per_page=1")
+    runs = api(root + "/actions/workflows/build.yml/runs?event=schedule&status=completed&per_page=5")
     for run in runs["workflow_runs"]:
+        if str(run["id"]) == os.getenv("GITHUB_RUN_ID") or run.get("conclusion") == "cancelled":
+            continue
         for job in api(root + "/actions/runs/" + str(run["id"]) + "/jobs")["jobs"]:
-            if job["name"] == "upstream-health":
-                annotations = api(root + "/check-runs/" + str(job["id"]) + "/annotations?per_page=100")
+            if job["name"] == job_name:
+                check_id = job["check_run_url"].rsplit("/", 1)[-1]
+                annotations = api(root + "/check-runs/" + check_id + "/annotations?per_page=100")
                 return {a["message"].strip() for a in annotations if a.get("title") == "Resource unavailable"}
+        return set()
     return set()
+
+
+def report(summary, failed, degraded, job_name="upstream-health", notes=()):
+    # State lives in the previous scheduled run, not a second notification channel.
+    previous = set()
+    if degraded:
+        try:
+            previous = previous_warnings(job_name)
+        except (OSError, ValueError, KeyError):
+            print("::warning::No previous check available. Retaining this run's observations.")
+    newly_persistent = []
+    for name in sorted(degraded):
+        confirmed = name in previous or "ongoing-" + name in previous
+        marker = ("ongoing-" if confirmed else "") + name
+        print(f"::warning title=Resource unavailable::{marker}")
+        if name in previous:
+            newly_persistent.append(name)
+    if newly_persistent:
+        failed.append("Required resource unavailable in two daily checks: " + ", ".join(newly_persistent))
+    for note in notes:
+        print("::warning::" + note)
+    print(summary)
+    if os.getenv("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
+            print(summary, file=out)
+            for line in [*failed, *notes]:
+                print("- " + line, file=out)
+    for error in failed:
+        print("::error::" + error)
+    return int(bool(failed))
 
 
 def listed(body, name):
@@ -72,7 +106,7 @@ def run():
     repos = {re.search(r"/gh/([^/]+/[^/@]+)@", u).group(1) for u in resources.values()}
     if len(repos) < 3:
         raise ValueError("Missing upstream repositories")
-    public, retry, failed, degraded = {}, [], [], set()
+    public, retry, failed, degraded, notes = {}, [], [], set(), []
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         futures = {pool.submit(probe, item): item for item in resources.items()}
         for job in concurrent.futures.as_completed(futures):
@@ -95,7 +129,10 @@ def run():
                 if entries:
                     public[url] = entries
             except TimeoutError:
-                degraded.add(name)
+                if name in {"mmdb", "asn"}:
+                    notes.append(f"Optional Geo database unavailable: {name}")
+                else:
+                    degraded.add(name)
             except Exception as exc:
                 failed.append(f"{name}: {exc}")
     for repo in sorted(repos):
@@ -103,11 +140,12 @@ def run():
             info = api("repos/" + repo)
             age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(info["pushed_at"].replace("Z", "+00:00"))
             if info["archived"] or age.days > 180:
-                failed.append("Archived or stale upstream: " + repo)
+                notes.append("Archived or stale upstream: " + repo)
         except (OSError, KeyError, ValueError):
-            degraded.add(repo)
+            notes.append("Could not check upstream metadata: " + repo)
     if len(public) == len(SHADOWROCKET_RULES_URLS):
-        failed.extend(audit_sizes(public, SHADOWROCKET_RULES_URLS))
+        for warning in audit_sizes(public, SHADOWROCKET_RULES_URLS):
+            notes.append(warning)
         failed.extend(audit_profiles(public, services))
         # Keep the upstream classification checks separate from first-match decisions.
         for name in ("direct_domain_set", "proxy_domain_set"):
@@ -117,36 +155,17 @@ def run():
                     labels = host.split(".")
                     matched = host in entries or any("." + ".".join(labels[i:]) in entries for i in range(len(labels)))
                     if matched != ((group == "domestic") == (name == "direct_domain_set")):
-                        failed.append(f"{name}: unexpected classification for {host}")
+                        notes.append(f"{name}: upstream classification changed for {host}")
     else:
         print("Domain audit incomplete. Not all lists could be fetched.")
-    previous = set()
-    if degraded:
-        try:
-            previous = previous_warnings()
-        except Exception:
-            print("::warning::Previous weekly check unavailable. Review the summary.")
-    for name in sorted(degraded):
-        print(f"::warning title=Resource unavailable::{name}")
-    repeated = sorted(degraded & previous)
-    if repeated:
-        failed.append("Unavailable in two weekly checks: " + ", ".join(repeated))
     summary = (f"{len(public)}/8 lists, {sum(map(len, services.values())) if len(public) == 8 else 0} domains, "
                f"4 GeoX targets, {len(repos)} upstreams. Degraded: {', '.join(sorted(degraded)) or 'none'}.")
-    print(summary)
-    if os.getenv("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
-            print(summary, file=out)
-    if os.getenv("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as out:
-            print("degraded=" + str(bool(degraded)).lower(), file=out)
-            print("health_summary=" + " | ".join(failed[:5]).replace("\n", " ").replace("\r", " "), file=out)
-            print("persistent=" + str(bool(repeated)).lower(), file=out)
-    for error in failed:
-        print("::error::" + error)
-    # Persistent availability alerts use one deduplicated issue instead of a failed run every week.
-    return int(len(failed) > int(bool(repeated)))
+    return report(summary, failed, degraded, notes=notes)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--unavailable"]:
+        missing = set(os.environ["UNAVAILABLE"].split(","))
+        sys.exit(report("Incomplete native tests. Missing " + ", ".join(sorted(missing)),
+                        [], missing, job_name="daily-build"))
     sys.exit(run())

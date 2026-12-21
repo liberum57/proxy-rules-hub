@@ -159,6 +159,7 @@ def _probe_binary_once(url, timeout=25):
         if r.headers.get("Content-Length") and int(r.headers["Content-Length"]) != len(data):
             raise http.client.IncompleteRead(b"")
         validate_geo(url, data)
+        return data
 
 
 def check_binary(url, timeout=25, allow_fallback=True):

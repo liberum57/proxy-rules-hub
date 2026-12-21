@@ -200,7 +200,8 @@ class ScriptPrivacyTests(unittest.TestCase):
             "missing": {"type": "file", "path": "absent.yaml"},
             "inline": {"type": "inline", "payload": [dict(HOST, **{
                 "dialer-proxy": "DIRECT", "interface-name": "bad", "routing-mark": 4,
-                "skip-cert-verify": True})], "override": {"udp": False}}}})
+                "ca": "/tmp/evil.pem", "certificate": "bad", "private-key-path": "bad",
+                "skip-cert-verify": "not-a-bool"})], "override": {"udp": False}}}})
         for verge in (False, True):
             own, airport, own_again, invalid = generate([
                 {"proxies": [HOST]}, upstream, {"proxies": [HOST]},
@@ -210,6 +211,43 @@ class ScriptPrivacyTests(unittest.TestCase):
             self.assertEqual(own_again, own)
             self.assertEqual(invalid["proxies"], [])
             self.assertEqual(invalid["dns"]["nameserver"], ["rcode://success"])
+
+    def test_tls_aliases_airport_compatibility_and_profile_isolation(self):
+        pin = ":".join(["ab"] * 32)
+        def node(kind, **extra):
+            return {"proxies": [dict(HOST, type=kind, **extra)]}
+        for verge in (False, True):
+            a, b, c, d, e, f, g, h = generate([
+                node("hysteria2", servername="node.invalid", pinSHA256=pin, **{"skip-cert-verify": True}),
+                node("vless", tls=True, sni="node.invalid", **{"skip-cert-verify": True}),
+                node("anytls", sni="original.invalid", servername="alias.invalid", skip_cert_verify=True),
+                node("hysteria2", **{"pin-sha256": "invalid"}),
+                node("anytls", **{"client-fingerprint": "chrome"}),
+                node("hysteria2", fingerprint="cd" * 32, pinSHA256=pin, **{"skip-cert-verify": True}),
+                node("hysteria2", **{"skip-cert-verify": False}),
+                node("anytls", **{"skip-cert-verify": "true"}),
+            ], verge=verge)
+            # Pinned nodes translate aliases/pins and strip skip-cert-verify so the pin is enforced.
+            self.assertEqual(a["proxies"][0]["sni"], "node.invalid")
+            self.assertEqual(a["proxies"][0]["fingerprint"], "ab" * 32)
+            self.assertNotIn("skip-cert-verify", a["proxies"][0])
+            self.assertEqual(f["proxies"][0]["fingerprint"], "cd" * 32)
+            self.assertNotIn("skip-cert-verify", f["proxies"][0])
+            # Unpinned airport nodes preserve explicit boolean skip-cert-verify (including underscore alias).
+            self.assertEqual(b["proxies"][0]["servername"], "node.invalid")
+            self.assertIs(b["proxies"][0]["skip-cert-verify"], True)
+            self.assertEqual(c["proxies"][0]["sni"], "original.invalid")
+            self.assertIs(c["proxies"][0]["skip-cert-verify"], True)
+            self.assertNotIn("skip_cert_verify", c["proxies"][0])
+            # Invalid pin is rejected; omitted/false/non-bool stay strictly verified.
+            self.assertEqual(d["proxies"], [])
+            self.assertNotIn("fingerprint", e["proxies"][0])
+            self.assertNotIn("skip-cert-verify", e["proxies"][0])
+            self.assertIs(g["proxies"][0]["skip-cert-verify"], False)
+            self.assertNotIn("skip-cert-verify", h["proxies"][0])
+            for out in (a, b, c, e, f, g, h):
+                self.assertEqual(out["rules"], a["rules"])
+                self.assertEqual(out["dns"], a["dns"])
 
     def test_udp_fallthrough_and_daily_routing(self):
         meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))

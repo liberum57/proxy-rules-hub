@@ -122,7 +122,7 @@ function Sync-RepositoryFromGitHub([string]$DataDir) {
         throw "Unable to inspect git status: $($statusRes.Output)"
     }
     if (-not [string]::IsNullOrWhiteSpace($statusRes.Output)) {
-        throw "Repository has uncommitted changes. Commit/stash first, or run with -Action local to deploy the current local dist/clash-verge/Script.js."
+        throw "Repository has uncommitted changes. Commit or stash first."
     }
 
     $remote = Invoke-Git @("remote", "get-url", "origin")
@@ -130,8 +130,8 @@ function Sync-RepositoryFromGitHub([string]$DataDir) {
         throw "Unexpected origin. Refusing to download executable code."
     }
     if ([IO.Path]::GetFullPath($ScriptSource) -ne $StandardScript) { throw "Custom source only allowed in local mode." }
-    Write-Host "[1/3] Fetching validated stable from GitHub..."
-    $argsFetch = @("fetch", "--quiet", "--no-tags", "origin", "refs/heads/stable:refs/remotes/origin/stable")
+    Write-Host "[1/3] Fetching validated main from GitHub..."
+    $argsFetch = @("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
     $fetch = Invoke-Git $argsFetch
     if ($fetch.ExitCode -ne 0) {
         $port = Get-VergeMixedPort $DataDir
@@ -142,11 +142,11 @@ function Sync-RepositoryFromGitHub([string]$DataDir) {
         }
     }
     if ($fetch.ExitCode -ne 0) {
-        throw "Failed to fetch origin/stable. Existing Verge Script.js untouched."
+        throw "Failed to fetch origin/main. Existing Verge Script.js untouched."
     }
 
-    $release = Invoke-Git @("rev-parse", "--verify", "origin/stable^{commit}")
-    if ($release.ExitCode -ne 0 -or $release.Output -notmatch '^[a-f0-9]{40}$') { throw "No validated stable release." }
+    $release = Invoke-Git @("rev-parse", "--verify", "origin/main^{commit}")
+    if ($release.ExitCode -ne 0 -or $release.Output -notmatch '^[a-f0-9]{40}$') { throw "No validated main release." }
     $merge = Invoke-Git @("merge", "--ff-only", $release.Output)
     if ($merge.ExitCode -ne 0) {
         throw "Fast-forward merge failed (existing Verge Script.js untouched): $($merge.Output)"
@@ -154,7 +154,7 @@ function Sync-RepositoryFromGitHub([string]$DataDir) {
     $blob = Invoke-Git @("rev-parse", "$($release.Output):dist/clash-verge/Script.js")
     if ((Invoke-Git @("rev-parse", "HEAD")).Output -cne $release.Output -or $blob.ExitCode -ne 0 -or
         (Invoke-Git @("hash-object", "--no-filters", "--", $ScriptSource)).Output -cne $blob.Output) {
-        throw "Local HEAD or Script.js differs from verified stable. Wait for CI or inspect local changes."
+        throw "Local HEAD or Script.js differs from verified main. Wait for CI or inspect local changes."
     }
     $script:ReleaseBlob = $blob.Output
     Write-Host "      Validated release $($release.Output)"
@@ -415,7 +415,7 @@ switch ($Action) {
         $candidateText = Read-NormalizedUtf8 $backupItem.FullName
         if ([IO.Path]::GetFullPath($VergeDataDir) -eq $StandardData) {
             $script:ReleaseBlob = (Invoke-Git @("hash-object", "--no-filters", "--", $backupItem.FullName)).Output
-            $history = Invoke-Git @("rev-list", "--objects", "origin/stable", "--", "dist/clash-verge/Script.js")
+            $history = Invoke-Git @("rev-list", "--objects", "origin/main", "--", "dist/clash-verge/Script.js")
             if ($history.ExitCode -ne 0 -or ($history.Output -split "\r?\n") -cnotcontains "$script:ReleaseBlob dist/clash-verge/Script.js") {
                 throw "Backup not found in verified repository history."
             }

@@ -26,7 +26,7 @@ DIST_DIR = os.path.join(ROOT, "dist")
 # avoids unofficial testingcf alias WAF/403 flakes & future deprecation).
 JSDELIVR_HOST = "cdn.jsdelivr.net"
 REPO_SLUG = "liberum57/proxy-rules-hub"
-SHADOWROCKET_UPDATE_URL = f"https://raw.githubusercontent.com/{REPO_SLUG}/stable/dist/shadowrocket/rules.conf"
+SHADOWROCKET_UPDATE_URL = f"https://raw.githubusercontent.com/{REPO_SLUG}/main/dist/shadowrocket/rules.conf"
 
 RULES_VERSION_RE = re.compile(r"rules-version:\s*([a-f0-9]{12})")
 SOURCE_VERSION_RE = re.compile(r"source-version:\s*([a-f0-9]{8})")
@@ -345,6 +345,32 @@ const OVERSEAS_DOH = {json.dumps(REMOTE_DOH)};
 const PROTOCOLS = /^(ss|ssr|socks5|http|vmess|vless|snell|trojan|hysteria|hysteria2|wireguard|tuic|shadowquic|gost-relay|ssh|mieru|anytls|sudoku|masque|trusttunnel)$/;
 const RESERVED = /^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|REMATCH|GLOBAL|PROXY|DNS|故障转移|最低延迟|__proto__|constructor|prototype)$/i;
 
+// Translate common node aliases and prefer explicit certificate pins over skip-cert-verify.
+// A certificate pin is distinct from the browser-like client-fingerprint.
+function normalizeNodeTLS(node) {{
+  const v = node.type === "vmess" || node.type === "vless";
+  if (!v && !/^(http|trojan|hysteria|hysteria2|tuic|anytls|masque|trusttunnel|gost-relay|shadowquic)$/.test(node.type)) return true;
+  const field = v ? "servername" : "sni";
+  const alias = v ? node.sni : node.servername;
+  if (!node[field] && typeof alias === "string" && /^[a-z0-9][a-z0-9.-]*$/i.test(alias.trim())) {{
+    node[field] = alias.trim();
+  }}
+  if (node.type === "hysteria2" && !node.fingerprint) {{
+    const pin = node.pinSHA256 || node["pin-sha256"];
+    if (pin) {{
+      if (typeof pin !== "string") return false;
+      const hex = pin.trim().replace(/:/g, "");
+      if (!/^[a-f0-9]{{64}}$/i.test(hex)) return false;
+      node.fingerprint = hex.toLowerCase();
+    }}
+  }}
+  // When a node provides an explicit SHA-256 certificate pin, never weaken it with skip-cert-verify.
+  if (typeof node.fingerprint === "string" && node.fingerprint.trim()) {{
+    delete node["skip-cert-verify"];
+  }}
+  return true;
+}}
+
 function cleanNode(p) {{
   if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.name !== "string") return null;
   const name = p.name.trim();
@@ -355,14 +381,21 @@ function cleanNode(p) {{
   if (!((typeof port === "number" || typeof port === "string") && /^\d{{1,5}}$/.test(String(port))
         && Number(port) > 0 && Number(port) <= 65535)) return null;
   const node = {{}};
+  let skipCertVerify;
   Object.keys(p).forEach(function (key) {{
     const k = key.toLowerCase().replace(/_/g, "-");
-    if (/^(__proto__|--proto--|prototype|constructor|dialer-proxy|interface-name|routing-mark|bind-address|ip-version|skip-cert-verify|certificate|private-key-path|ca|ca-str|client-cert|client-key|proxy-provider)$/.test(k)) return;
+    if (k === "skip-cert-verify") {{
+      if (typeof p[key] === "boolean") skipCertVerify = p[key];
+      return;
+    }}
+    if (/^(__proto__|--proto--|prototype|constructor|dialer-proxy|interface-name|routing-mark|bind-address|ip-version|certificate|private-key-path|ca|ca-str|client-cert|client-key|proxy-provider)$/.test(k)) return;
     node[key] = p[key];
   }});
+  if (skipCertVerify === true) node["skip-cert-verify"] = true;
+  else if (skipCertVerify === false) node["skip-cert-verify"] = false;
   node.name = name;
   node.port = Number(port);
-  return node;
+  return normalizeNodeTLS(node) ? node : null;
 }}
 
 // Preserve the first label and give later collisions a free label. Reserve the

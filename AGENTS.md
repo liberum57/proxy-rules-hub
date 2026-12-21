@@ -22,21 +22,22 @@
 
 ## 发布与固定出口
 
-- 手机远程 URL 与 Windows 更新只跟踪受保护的 stable。测试通过后 GitHub Actions 自动发布，禁止跳过校验和强推。
+- 只保留 `main` 单一分支（不再使用 `stable` 分支）。修改后先在本地运行构建、全量测试（含真实 Mihomo）与隐私扫描，通过后直接推送到 `origin/main`，由 GitHub Actions 自动验证 `build` 与 `guard-tests`，随后同步电脑端。
 - 只接收直接列出的节点与内联 payload。机场和自建节点共享规则，保持当前固定选择，不代替用户选择自动组。
-- 提交前运行 python scripts/check_public.py --staged，联网巡检使用 python scripts/health.py。
+- 客户端设置尽量沿用官方默认值（仅改动必要项，保留 FlClash LocalSend 局域网私网绕过）。节点 TLS 兼容机场显式声明的布尔值 `skip-cert-verify` 与 `sni`/`servername`/`pinSHA256` 别名；有显式证书指纹时优先校验指纹并移除 `skip-cert-verify`，未设置 `skip-cert-verify: true` 的节点默认严格校验，同时始终剔除全局 `tls` 与节点级 `ca`/`certificate`/`private-key-path` 等危险项。
+- 提交前运行 `python scripts/check_public.py --staged`，联网巡检使用 `python scripts/health.py`。
 
 ## 核心安全与架构红线
 
 - **机场只提供节点**：`Script.js` 完全覆盖订阅中的 `proxy-groups`、`dns`、`rules`、`sniffer`、`tun`（保留 Verge 界面开关），并清理 `hosts`、`rule-providers`、`sub-rules`、`listeners`、`tunnels`、`ebpf`、`routing-mark`、`interface-name`、`ntp`。Shadowrocket 订阅仅在首页提供节点，`rules.conf` 全权控制规则与 DNS。
 - **统一策略**：国内直连，海外与未知域名默认走同一个 `PROXY`。核心海外与 AI 域名保留显式保护。Verge / FlClash 提供 `PROXY` 与多节点时的 `故障转移`、`最低延迟`（日常手选固定节点，失选先 REJECT，两个自动组只在手动选择后使用）。`GLOBAL` 是内核全局入口且不含 `DIRECT`。不要恢复 AI 专用组。
 - **直观版本识别**：产物头部带 `rules-version`、`source-version`（`custom.yaml` 共同指纹）与 `active-marker`；运行态规则列表第 3 条固定写入 `DOMAIN,ver-<8hex>.src-<8hex>.rules.invalid,REJECT`（RFC 2606 保留域名，无外连无泄露），方便在三端规则页或 `Test-VergeScriptSync.ps1` 直接核对内核是否已加载最新规则。
-- **测试与巡检**：`tests/service_domains.json` 用于真实 Mihomo 路由、DNS 与 Shadowrocket 公开列表巡检。CI 每周一巡检 8 份 Shadowrocket 公开列表、4 份 GeoX 数据库与 3 个上游 GitHub 仓库，对 CDN 瞬时 403/5xx 先做跨源复核，仅在真实失效或安全违规时报警。更新 CI 中固定的 Mihomo 版本时同步更新 SHA-256。
+- **测试与巡检**：`tests/service_domains.json` 用于真实 Mihomo 路由、DNS 与 Shadowrocket 公开列表巡检。CI 每天完整测试并巡检 8 份 Shadowrocket 公开列表、4 份 GeoX 数据库与 3 个上游 GitHub 仓库，对 CDN 瞬时 403/5xx 先做跨源复核，仅在真实失效或安全违规时报警。更新 CI 中固定的 Mihomo 版本时同步更新 SHA-256。
 
 1. **严禁泄露敏感配置与个人隐私（公开仓库红线）**：**严禁写入任何节点密码、UUID、机场订阅链接、私钥、GitHub PAT、真实个人邮箱或私人/公司内网域名**；提交统一使用 GitHub `noreply` 邮箱（CI 内置凭据与个人邮箱扫描）。未经用户明确确认，不引入第三方中转服务。
 2. **单一编辑源原则**：
    - 日常增删直连/代理/屏蔽域名，**只改 `custom.yaml`**，不要手动直接改 `dist/` 下的生成文件。
-   - 改动 `custom.yaml` 或 `scripts/build.py` 后，必须重新运行 `python -W error scripts/build.py` 同步生成 `dist/`，并通过全部回归测试（PR CI 会强制检查 `dist/` 与源码一致；直接推送 `main` 时由 CI 自动补齐构建）。
+   - 改动 `custom.yaml` 或 `scripts/build.py` 后，必须重新运行 `python -W error scripts/build.py` 同步生成 `dist/`，并通过全部回归测试（CI 强制检查 `dist/` 与源码一致）。
 3. **DNS 与 IPv6 分流约束**：
    - 全端坚持纯 IP 加密 DoH（`223.5.5.5` / `1.12.12.12` / `1.1.1.1` / `8.8.8.8`），禁止引入需要域名引导解析的 DoH 域名导致死锁或泄露。
    - 保持 `custom.yaml` 优先级最高（`reject > proxy > direct` 且位于 `@cn` 之前）。

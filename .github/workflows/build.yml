@@ -8,8 +8,8 @@ on:
     branches:
       - main
   schedule:
-    # Weekly on Monday 10:17 Singapore time. Clients refresh Geo/rule-sets independently.
-    - cron: "17 2 * * 1"
+    # Daily at 10:17 Singapore time. Clients refresh Geo/rule-sets independently.
+    - cron: "17 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,7 +21,6 @@ concurrency:
 
 jobs:
   guard-tests:
-    if: github.event_name != 'schedule'
     runs-on: windows-latest
     permissions:
       contents: read
@@ -34,11 +33,13 @@ jobs:
         run: ./tests/test_guard.ps1
 
   build:
-    if: github.event_name != 'schedule'
+    name: ${{ github.event_name == 'schedule' && 'daily-build' || 'build' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      digest: ${{ steps.dist.outputs.digest }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      checks: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,100 +61,34 @@ jobs:
         run: python3 -W error scripts/build.py
 
       - name: Check generated files including untracked files
-        id: dist
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$(git status --porcelain --untracked-files=all -- dist/)" ]; then
+          if [ -n "$(git status --porcelain --untracked-files=all -- dist/)" ]; then
             echo "::error::Run python scripts/build.py and include generated files."
             exit 1
           fi
           sha256sum dist/clash-verge/Script.js dist/shadowrocket/rules.conf dist/VERSION.md > "$RUNNER_TEMP/manifest"
-          echo "digest=$(sha256sum "$RUNNER_TEMP/manifest" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Mihomo and Geo data
+        id: assets
         env:
           MIHOMO_VERSION: v1.19.35
           MIHOMO_SHA256: 9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/mihomo-data"
-          core="$RUNNER_TEMP/mihomo"
-          url="https://github.com/MetaCubeX/mihomo/releases/download/$MIHOMO_VERSION/mihomo-linux-amd64-v1-$MIHOMO_VERSION.gz"
-          curl -fsSL --retry 3 --max-time 90 "$url" -o "$core.gz"
-          printf '%s  %s\n' "$MIHOMO_SHA256" "$core.gz" | sha256sum --check
-          gzip -dc "$core.gz" > "$core"
-          chmod +x "$core"
-          for kind in geoip geosite; do
-            primary=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from build import GEOX_URLS; print(GEOX_URLS[sys.argv[1]])' "$kind")
-            fallback="https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/$kind.dat"
-            if ! curl -fsSL --retry 3 --retry-delay 2 --max-time 90 "$primary" -o "$RUNNER_TEMP/mihomo-data/$kind.dat"; then
-              echo "::warning::Primary CDN download failed for $kind.dat; falling back to GitHub raw origin."
-              curl -fsSL --retry 3 --retry-delay 2 --max-time 90 "$fallback" -o "$RUNNER_TEMP/mihomo-data/$kind.dat"
-            fi
-          done
-          {
-            echo "MIHOMO_BIN=$core"
-            echo "MIHOMO_DATA=$RUNNER_TEMP/mihomo-data"
-            echo "REQUIRE_MIHOMO_TESTS=1"
-          } >> "$GITHUB_ENV"
+        run: python3 -W error scripts/ci_assets.py
+
+      - name: Report unavailable test dependencies on scheduled runs
+        if: steps.assets.outputs.unavailable && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNAVAILABLE: ${{ steps.assets.outputs.unavailable }}
+        run: python3 scripts/health.py --unavailable
 
       - name: Validate JS syntax & Anti-Leak P0 Regression Suite
+        if: "!cancelled() && steps.assets.outcome == 'success'"
         run: |
           node --check dist/clash-verge/Script.js
           python3 -m unittest discover -s tests -v
 
           sha256sum --check "$RUNNER_TEMP/manifest"
-
-  publish:
-    needs: [build, guard-tests]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    timeout-minutes: 6
-    permissions:
-      contents: write
-      checks: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      - name: Match the tested bytes and advance stable without force
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED: ${{ needs.build.outputs.digest }}
-        run: |
-          set -euo pipefail
-          remote_head() { git ls-remote --exit-code origin refs/heads/main | cut -f1; }
-          if [ "$(remote_head)" != "$GITHUB_SHA" ]; then
-            echo "A newer main commit will be tested separately."
-            exit 0
-          fi
-          python3 -W error scripts/build.py
-          digest=$(sha256sum dist/clash-verge/Script.js dist/shadowrocket/rules.conf dist/VERSION.md | sha256sum | cut -d' ' -f1)
-          test "$digest" = "$EXPECTED"
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -- dist/
-          python3 scripts/check_public.py --staged
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: publish tested rules from custom.yaml"
-            if ! git push origin HEAD:refs/heads/main; then
-              if [ "$(remote_head)" != "$GITHUB_SHA" ]; then exit 0; fi
-              exit 1
-            fi
-          fi
-          sha=$(git rev-parse HEAD)
-          if [ "$(remote_head)" != "$sha" ]; then exit 0; fi
-          gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" -f name=verified-rules \
-            -f head_sha="$sha" -f status=completed -f conclusion=success \
-            -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --silent
-          for pause in 2 6 12; do
-            sleep "$pause"
-            if [ "$(remote_head)" != "$sha" ]; then exit 0; fi
-            if git push origin HEAD:refs/heads/stable; then exit 0; fi
-          done
-          exit 1
 
   upstream-health:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -161,7 +96,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      issues: write
       actions: read
       checks: read
     steps:
@@ -175,62 +109,6 @@ jobs:
         run: python3 -W error scripts/build.py
 
       - name: Check upstream rules, representative domains and repository health
-        id: health
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -W error scripts/health.py
-
-      - name: Manage upstream health alert issue
-        if: always() && !cancelled()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          JOB_STATUS: ${{ job.status }}
-          DEGRADED: ${{ steps.health.outputs.degraded }}
-          PERSISTENT: ${{ steps.health.outputs.persistent }}
-          HEALTH_OUTCOME: ${{ steps.health.outcome }}
-          HEALTH_SUMMARY: ${{ steps.health.outputs.health_summary }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          ALERT_TITLE="[Alert] Proxy Rules Upstream Check Failed"
-          ALERT_LABEL="upstream-alert"
-          gh label create "${ALERT_LABEL}" --color "D93F0B" --description "Automated upstream rule health check alerts" --force || true
-
-          ISSUE_JSON=$(gh issue list --state open --label "${ALERT_LABEL}" --limit 20 --json number,title,body)
-          EXISTING_NUM=$(printf '%s' "${ISSUE_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((str(i["number"]) for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
-          EXISTING_BODY=$(printf '%s' "${ISSUE_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((i.get("body", "") for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
-
-          if [ -z "${EXISTING_NUM}" ]; then
-            FALLBACK_JSON=$(gh issue list --state open --limit 50 --json number,title,body)
-            EXISTING_NUM=$(printf '%s' "${FALLBACK_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((str(i["number"]) for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
-            EXISTING_BODY=$(printf '%s' "${FALLBACK_JSON}" | python3 -c 'import json, sys; t = sys.argv[1]; items = json.load(sys.stdin); print(next((i.get("body", "") for i in items if i.get("title") == t), ""))' "${ALERT_TITLE}")
-          fi
-
-          if [ "${JOB_STATUS}" != "success" ] || [ "${PERSISTENT}" = "true" ] || [ "${HEALTH_OUTCOME}" != "success" ]; then
-            DETAILS="${HEALTH_SUMMARY:-See workflow logs for full traceback.}"
-            BODY=$(cat <<EOF
-          Automated weekly rule check failed on $(date -u +'%Y-%m-%d %H:%M UTC').
-
-          - **Job status:** \`${JOB_STATUS}\`
-          - **Health check outcome:** \`${HEALTH_OUTCOME}\`
-          - **Details:** ${DETAILS}
-          - **Workflow run:** ${RUN_URL}
-
-          > To switch CDN mirror or replace a broken/archived upstream list, edit \`JSDELIVR_HOST\` or \`SHADOWROCKET_RULES_URLS\` in \`scripts/build.py\`. This issue will automatically close once checks pass again.
-          EOF
-          )
-            if [ -n "${EXISTING_NUM}" ]; then
-              if ! grep -Fqx -- "- **Details:** ${DETAILS}" <<< "${EXISTING_BODY}"; then
-                gh issue edit "${EXISTING_NUM}" --add-label "${ALERT_LABEL}" --body "${BODY}"
-              fi
-            else
-              gh issue create --title "${ALERT_TITLE}" --label "${ALERT_LABEL}" --body "${BODY}"
-              echo "Created new alert issue."
-            fi
-          elif [ "$DEGRADED" = "true" ]; then
-            echo "Transient network problem. Leave any existing alert open."
-          elif [ -n "${EXISTING_NUM}" ]; then
-            gh issue close "${EXISTING_NUM}" --comment "All upstream rule list and GitHub repository checks passed on $(date -u +'%Y-%m-%d %H:%M UTC') (${RUN_URL}). Automatically closing alert."
-            echo "Closed recovered alert issue #${EXISTING_NUM}."
-          else
-            echo "All upstream URLs and GitHub upstreams healthy; no alert issue open."
-          fi
