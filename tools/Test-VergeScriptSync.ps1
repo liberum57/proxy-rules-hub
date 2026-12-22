@@ -103,7 +103,13 @@ if ($expected.mode -eq "daily") {
     if (!$core.'geo-auto-update' -or $core.'geo-update-interval' -ne 24) {
         throw "Daily Geo updates are not active."
     }
-    if (@($proxies.PROXY.all | Where-Object { $_ -ne "REJECT" }).Count -gt 1) {
+    if (!$expected.legacyAuto) {
+        $choices = @($proxies.PROXY.all)
+        if (!$choices.Count -or "REJECT" -in $choices -or
+            ($choices | Where-Object { !$proxies.$_ -or $proxies.$_.type -in @("Fallback","URLTest","LoadBalance","Reject","Direct") })) {
+            throw "Expected only individual nodes in PROXY. Reapply the active profile."
+        }
+    } elseif (@($proxies.PROXY.all | Where-Object { $_ -ne "REJECT" }).Count -gt 1) {
         foreach ($kind in @("Fallback", "URLTest")) {
             $names = @($proxies.PROXY.all | Where-Object { $proxies.$_.type -eq $kind })
             if ($names.Count -ne 1 -or "DIRECT" -in $proxies.($names[0]).all) {
@@ -115,7 +121,7 @@ if ($expected.mode -eq "daily") {
     if (!$selected -or $selected -notin $proxies.PROXY.all -or !$proxies.$selected) { throw "Invalid PROXY selection." }
     if ($selected -eq "REJECT") { Write-Warning "PROXY blocked. Choose your fixed node." }
     elseif ($proxies.$selected.type -in @("Fallback","URLTest")) { Write-Warning "Optional automatic group selected." }
-    else { "PROXY is pinned to a manually selected node." }
+    else { "PROXY uses an individual node." }
     foreach ($name in @("geoip", "geosite")) {
         switch ($expected.geo.$name) {
             "recent" { }

@@ -24,6 +24,10 @@ const empty = geo.replace("update: true", "update: false") +
   "rules:\n- MATCH,REJECT\ndns:\n  nameserver-policy: {}\n  ipv6: false\n" +
   "  nameserver:\n  - rcode://success\n";
 assert.equal(checkRuntime(script, daily).mode, "daily");
+assert.equal(checkRuntime(script, daily).legacyAuto, false);
+const backup = script.replace("return Object.assign({",
+  "return Object.assign({'proxy-groups':config.proxies?.length > 1 ? [{type:'fallback'}] : [],");
+assert.equal(checkRuntime(backup, daily).legacyAuto, true);
 assert.equal(checkRuntime(script, empty.replaceAll("\n", "\r\n")).mode, "empty");
 for (const drift of [
   "tls: {}\n" + daily,

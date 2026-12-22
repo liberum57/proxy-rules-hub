@@ -69,7 +69,10 @@ function checkRuntime(script, yaml) {
     return scalar(l.replace(/^\s*- /, ""));
   });
   const candidates = [
-    ["daily", {proxies: [{name: "verification", type: "http", server: "127.0.0.1", port: 9}]}],
+    // A two-node fixture distinguishes older backups that generated automatic groups.
+    ["daily", {proxies: [9, 10].map(port => ({
+      name: "verification-" + port, type: "http", server: "127.0.0.1", port,
+    }))}],
     ["empty", {}],
   ];
   for (const [mode, fixture] of candidates) {
@@ -103,7 +106,8 @@ function checkRuntime(script, yaml) {
       urls.delete(key);
     }
     if (urls.size) throw new Error("Unexpected Geo URL");
-    return {mode, rules, sources: expected["geox-url"]};
+    const legacyAuto = (expected["proxy-groups"] || []).some(g => g.type === "fallback");
+    return {mode, rules, sources: expected["geox-url"], legacyAuto};
   }
   throw new Error("Runtime rules match neither the daily nor the empty-subscription policy");
 }

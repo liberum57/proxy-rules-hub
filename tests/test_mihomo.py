@@ -2,9 +2,6 @@
 from contextlib import contextmanager
 import json
 import http.client
-import http.server
-import threading
-import urllib.parse
 import os
 from pathlib import Path
 import shutil
@@ -156,87 +153,38 @@ class RealCoreTests(unittest.TestCase):
     def send_socks_connect(self, conn, address, target_port):
         conn.sendall(bytes([5, 1, 0]) + address + target_port.to_bytes(2, "big"))
 
-    def test_preferred_node_failure_and_recovery(self):
-        # The fake HTTP proxies answer the probe themselves and never forward it.
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def log_message(self, *args):
-                pass
+    def test_manual_node_selection_across_subscription_updates(self):
+        # Each run reuses an isolated selection cache, never the user's core.
+        def selection(port, choice=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                if choice is not None:
+                    conn.request("PUT", "/proxies/PROXY", json.dumps({"name": choice}))
+                    self.assertEqual(conn.getresponse().status, 204)
+                else:
+                    conn.request("GET", "/proxies/PROXY")
+                    return json.load(conn.getresponse())
+            finally:
+                conn.close()
 
-            def do_CONNECT(self):
-                self.connection.settimeout(2)
-                if self.server.offline.is_set():
-                    self.send_error(503)
-                    return
-                self.send_response(200, "Connection established")
-                self.end_headers()
-                self.handle_one_request()
-
-            def do_GET(self):
-                self.send_response(503 if self.server.offline.is_set() else 204)
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.close_connection = True
-
-            do_HEAD = do_GET
-
-        def local_proxy():
-            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-            server.offline = threading.Event()
-            self.addCleanup(server.server_close)
-            self.addCleanup(server.shutdown)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            return server
-
-        first, second = local_proxy(), local_proxy()
-        nodes = [dict(HOST, port=server.server_port, name=name)
-                 for server, name in [(first, "first"), (second, "second")]]
-        out, = generate([{"proxies": nodes}])
-        groups = out["proxy-groups"]
-        for group in groups:
-            if group["type"] in ("url-test", "fallback"):
-                group.update(url="http://127.0.0.1:9/generate_204", interval=1, lazy=False, timeout=800)
-        with bind() as api:
-            ctl = api.getsockname()[1]
-        opts = {"external-controller": f"127.0.0.1:{ctl}", "proxy-groups": groups}
-        path = "/proxies/" + urllib.parse.quote("故障转移")
-        def wait_for(expected):
-            end = time.monotonic() + 9
-            last = None
-            while time.monotonic() < end:
-                c = http.client.HTTPConnection("127.0.0.1", ctl, timeout=1)
-                try:
-                    c.request("GET", path)
-                    last = json.load(c.getresponse())["now"]
-                    if last == expected:
-                        return
-                finally:
-                    c.close()
-                time.sleep(.15)
-            self.fail(f"Expected {expected}, got {last}")
-
+        first, chosen, other = [dict(HOST, name=name, port=port) for port, name in
+                                enumerate(("first", "chosen", "other"), 9)]
+        cases = [([first, chosen], "first"), ([chosen, first], "chosen"),
+                 ([first, chosen], "chosen"), ([first, other], "first"), ([], "REJECT")]
+        configs = generate([{"proxies": nodes} for nodes, _ in cases], verge=True)
         with tempfile.TemporaryDirectory() as td:
-            with self.run_loopback_core(td, rules=out["rules"][-2:], proxies=nodes, **opts):
-                wait_for("first")
-                def selected(choice=None):
-                    c = http.client.HTTPConnection("127.0.0.1", ctl, timeout=2)
-                    try:
-                        if choice is not None:
-                            c.request("PUT", "/proxies/PROXY", json.dumps({"name": choice}))
-                            self.assertEqual(c.getresponse().status, 204)
-                        else:
-                            c.request("GET", "/proxies/PROXY")
-                            return json.load(c.getresponse())["now"]
-                    finally:
-                        c.close()
-                self.assertEqual(selected(), "REJECT")
-                selected("first")
-                first.offline.set()
-                wait_for("second")
-                self.assertEqual(selected(), "first")
-                selected("second")
-                first.offline.clear()
-                wait_for("first")
-                self.assertEqual(selected(), "second")
+            for index, ((nodes, expected), out) in enumerate(zip(cases, configs)):
+                with bind() as api:
+                    ctl = api.getsockname()[1]
+                opts = {"external-controller": f"127.0.0.1:{ctl}", "profile": out["profile"],
+                        "proxy-groups": out["proxy-groups"], "proxies": out["proxies"]}
+                with self.subTest(step=index), self.run_loopback_core(td, rules=out["rules"][-1:], **opts):
+                    current = selection(ctl)
+                    self.assertEqual(current["all"], [n["name"] for n in nodes] or ["REJECT"])
+                    self.assertEqual(current["now"], expected)
+                    if index == 0:
+                        selection(ctl, "chosen")
+                        self.assertEqual(selection(ctl)["now"], "chosen")
 
     def test_unsupported_udp_fails_closed(self):
         generated, = generate([{"proxies": [HOST]}])

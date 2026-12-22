@@ -351,7 +351,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertNotIn("group.use", js)
         self.assertNotIn("ensureDirectTag", js)
         self.assertNotIn("AI 专用", js)
-        self.assertIn('healthGroup("故障转移", "fallback", 120)', js)
+        self.assertNotIn('healthGroup(', js)
+        self.assertNotIn('www.gstatic.com/generate_204', js)
         self.assertIn('"direct-nameserver-follow-policy": true', js)
         # macOS/FlClash TUN compatibility: must NOT hardcode non-utun device name or mtu: 1500
         self.assertNotIn('device: "Mihomo"', js)

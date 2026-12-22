@@ -470,28 +470,11 @@ function personalConfig(nodes, isVerge, tunEnabled) {{
   const config = {{proxies: nodes, "proxy-providers": {{}}}};
   const realProxyNames = nodes.map(function (p) {{ return p.name; }});
   const empty = !nodes.length;
-  // Keep the manual selection. Missing or removed choices must not change the exit silently.
-  const choices = ["REJECT"].concat(realProxyNames);
-  const proxyGroups = [{{name: "PROXY", type: "select", proxies: choices, "empty-fallback": "REJECT"}}];
-  if (nodes.length > 1) {{
-    function healthGroup(name, type, interval) {{
-      const group = {{
-        name: name, type: type, proxies: realProxyNames.slice(),
-        url: "https://www.gstatic.com/generate_204", interval: interval,
-        timeout: 5000, lazy: true, "expected-status": "204", "empty-fallback": "REJECT",
-      }};
-      if (type === "url-test") group.tolerance = 50;
-      return group;
-    }}
-    choices.push("故障转移", "最低延迟");
-    proxyGroups.push(healthGroup("故障转移", "fallback", 120));
-    proxyGroups.push(healthGroup("最低延迟", "url-test", 300));
-  }}
-  proxyGroups.push({{
-    name: "GLOBAL", type: "select", "empty-fallback": "REJECT",
-    proxies: ["PROXY"].concat(choices.slice(1)),
-  }});
-  config["proxy-groups"] = proxyGroups;
+  // A missing selection falls back to the first real node. Block only when no nodes remain.
+  config["proxy-groups"] = [
+    {{name: "PROXY", type: "select", proxies: empty ? ["REJECT"] : realProxyNames, "empty-fallback": "REJECT"}},
+    {{name: "GLOBAL", type: "select", proxies: ["PROXY"].concat(realProxyNames), "empty-fallback": "REJECT"}},
+  ];
 
   // 3. 接管 IPv6，停用 AAAA 应答，并按日检查 Geo 数据更新。
   config["mode"] = "rule";

@@ -276,6 +276,12 @@ const groups = Object.fromEntries(multi["proxy-groups"].map(g => [g.name, g]));
 assert.ok(groups.PROXY && groups.GLOBAL, "PROXY/GLOBAL group missing");
 assert.ok(!groups.PROXY.proxies.includes("DIRECT"), "PROXY must not contain DIRECT");
 assert.ok(!groups.GLOBAL.proxies.includes("DIRECT"), "GLOBAL must not contain DIRECT");
+if (process.argv[5] !== "rollback") {
+  assert.deepEqual(Object.keys(groups), ["PROXY", "GLOBAL"]);
+  assert.equal(groups.PROXY.type, "select");
+  assert.deepEqual(groups.PROXY.proxies, ["SG-01", "JP-01"]);
+  assert.deepEqual(groups.GLOBAL.proxies, ["PROXY", "SG-01", "JP-01"]);
+}
 if (expectedMarker && expectedMarker !== "-") {
   assert.ok(multi.rules.includes(expectedMarker), "Active marker missing from daily rules");
 }
@@ -299,7 +305,7 @@ fs.writeFileSync(outJsonPath, JSON.stringify(multi), "utf8");
         $oldEap = $ErrorActionPreference
         try {
             $ErrorActionPreference = "Continue"
-            $valOut = & node $validatorPath $tmpScript $meta.ActiveMarker $renderedPath 2>&1
+            $valOut = & node $validatorPath $tmpScript $meta.ActiveMarker $renderedPath $Action 2>&1
             $valCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $oldEap

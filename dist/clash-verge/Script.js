@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: d8a9e2be0967 | source-version: 6fc0ed6d
-// active-marker: DOMAIN,ver-d8a9e2be.src-6fc0ed6d.rules.invalid,REJECT
+// rules-version: 8991f33bf390 | source-version: 6fc0ed6d
+// active-marker: DOMAIN,ver-8991f33b.src-6fc0ed6d.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "d8a9e2be0967";
+const RULES_VERSION = "8991f33bf390";
 const SOURCE_VERSION = "6fc0ed6d";
-const ACTIVE_MARKER = "ver-d8a9e2be.src-6fc0ed6d.rules.invalid";
+const ACTIVE_MARKER = "ver-8991f33b.src-6fc0ed6d.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -133,28 +133,11 @@ function personalConfig(nodes, isVerge, tunEnabled) {
   const config = {proxies: nodes, "proxy-providers": {}};
   const realProxyNames = nodes.map(function (p) { return p.name; });
   const empty = !nodes.length;
-  // Keep the manual selection. Missing or removed choices must not change the exit silently.
-  const choices = ["REJECT"].concat(realProxyNames);
-  const proxyGroups = [{name: "PROXY", type: "select", proxies: choices, "empty-fallback": "REJECT"}];
-  if (nodes.length > 1) {
-    function healthGroup(name, type, interval) {
-      const group = {
-        name: name, type: type, proxies: realProxyNames.slice(),
-        url: "https://www.gstatic.com/generate_204", interval: interval,
-        timeout: 5000, lazy: true, "expected-status": "204", "empty-fallback": "REJECT",
-      };
-      if (type === "url-test") group.tolerance = 50;
-      return group;
-    }
-    choices.push("故障转移", "最低延迟");
-    proxyGroups.push(healthGroup("故障转移", "fallback", 120));
-    proxyGroups.push(healthGroup("最低延迟", "url-test", 300));
-  }
-  proxyGroups.push({
-    name: "GLOBAL", type: "select", "empty-fallback": "REJECT",
-    proxies: ["PROXY"].concat(choices.slice(1)),
-  });
-  config["proxy-groups"] = proxyGroups;
+  // A missing selection falls back to the first real node. Block only when no nodes remain.
+  config["proxy-groups"] = [
+    {name: "PROXY", type: "select", proxies: empty ? ["REJECT"] : realProxyNames, "empty-fallback": "REJECT"},
+    {name: "GLOBAL", type: "select", proxies: ["PROXY"].concat(realProxyNames), "empty-fallback": "REJECT"},
+  ];
 
   // 3. 接管 IPv6，停用 AAAA 应答，并按日检查 Geo 数据更新。
   config["mode"] = "rule";
@@ -455,7 +438,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-d8a9e2be.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-8991f33b.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
@@ -483,7 +466,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-d8a9e2be.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-8991f33b.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",

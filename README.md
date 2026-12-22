@@ -14,8 +14,8 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 ## 日常选择节点
 
-- Verge 与 FlClash 在 Proxies（代理）里展开 `PROXY`，直接选择一个节点即可固定。多节点时保留 **故障转移**（按顺序，每 120 秒按需检查）和 **最低延迟**（300 秒，50 ms 容差）。选中自动组才让它替你换节点。`GLOBAL` 可单独选择，日常保持 Rule（规则）模式。
-- 首次导入或原选择失效时，脚本把 `REJECT` 放在首位以避免静默切换出口。若界面显示 REJECT，请手动选择节点。客户端可能恢复上一次保存的选择，切换或刷新后请核对。相同节点名不能保证同一 IP 或物理服务器。
+- Verge 与 FlClash 日常保持 Rule（规则）模式，在 Proxies（代理）的 `PROXY` 中直接选节点。脚本按订阅顺序列出有效节点，不设自动切换组。节点暂时离线时需手动换节点。`GLOBAL` 保留给全局模式。
+- 客户端可恢复上次选择。首次导入、原节点被删除或改名时，若无法恢复选择，默认使用第一个有效节点。切换或更新订阅后请核对实际出口，同名节点也可能换 IP。没有有效节点时，`PROXY` 只显示 `REJECT`，阻断代理流量。
 - 机场使用含 `proxies` 的 Clash YAML，或内联 `proxy-providers.inline.payload`。脚本将内联节点合并并去重，只接受支持的协议和有效地址、端口。不接纳二级 HTTP/file provider、控制器、额外入站、全局 TLS 信任配置及节点级转拨、网卡绑定、自定义 CA/私钥等设置。仅提供二级 provider 时改用机场的普通节点订阅。为兼容常见机场自签名节点且无需换机场后逐个配置，脚本保留节点显式声明的布尔值 `skip-cert-verify`（并自动适配 `sni`/`servername` 与 Hysteria2 `pinSHA256` 别名）；若节点提供了 SHA-256 证书指纹（`fingerprint`/`pinSHA256`），则优先执行指纹校验并移除 `skip-cert-verify`；未声明 `skip-cert-verify: true` 的自建/正规证书节点默认严格校验 TLS。客户端拉取脚本与网站端到端 HTTPS 证书校验始终保持开启。
 - 机场与自建配置可以来回切换，节点列表各自独立。FlClash 自建节点请用可绑定脚本的本地 YAML 文件配置，内置 Custom（自定义）配置的生成路径不执行这份扩展脚本。
 
