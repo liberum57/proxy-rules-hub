@@ -1,3 +1,4 @@
+import base64
 import urllib.error
 import json
 import os
@@ -89,7 +90,9 @@ class ReleaseTests(TestCase):
             for i, names in enumerate(incidents, 1):
                 out = io.StringIO()
                 with mock.patch("health.previous_warnings", return_value=previous), contextlib.redirect_stdout(out):
-                    if health.report("audit", [], set(names)):
+                    limits = {n: 1 for n in names if n.startswith("missing-")}
+                    limits.update({"mihomo": 0, "asn": 0})
+                    if health.report("audit", [], set(names), thresholds=limits):
                         alerts.append(i)
                 previous = {t for line in out.getvalue().splitlines()
                             if line.startswith("::warning title=Resource unavailable::")
@@ -103,6 +106,80 @@ class ReleaseTests(TestCase):
         self.assertEqual(replay([down, down] + [cdn] * 5 + [[], down, down]), [2, 10])
         self.assertEqual(replay([cdn, ["cdn-private"]] * 6), [])
         self.assertEqual(replay([cdn + ["offline-private"]] * 8), [2, 4])
+        missing = ["missing-ai"]
+        self.assertEqual(replay([missing, down] * 3), [1])
+        self.assertEqual(replay([missing, cdn, down, missing, [], missing]), [1, 6])
+        self.assertEqual(replay([down, down, missing, cdn, missing]), [2])
+        self.assertEqual(replay([cdn] * 4 + [missing, down, missing]), [4, 5])
+        for name in ("geoip", "geosite", "mihomo", "asn"):
+            gone = ["missing-" + name]
+            self.assertEqual(replay([gone, [name], gone, [], gone]), [1, 5])
+        self.assertEqual(replay([["geosite"], ["geosite"], ["missing-geosite"]]), [2])
+        self.assertEqual(replay([missing, down + ["missing-private"], missing]), [1, 2])
+
+    @mock.patch("health.api")
+    @mock.patch("audit.urllib.request.urlopen")
+    def test_mobile_client_urls_are_public_and_byte_exact(self, get, api):
+        readme = (ROOT / "README.md").read_text("utf8")
+        response = mock.MagicMock(status=200, headers={})
+        get.return_value.__enter__.return_value = response
+        self.assertEqual(set(health.MOBILE_URLS), {"flclash", "shadowrocket"})
+        for name, url in health.MOBILE_URLS.items():
+            path = health.MOBILE_FILES[name]
+            self.assertIn(url, readme)
+            self.assertEqual(url, f"https://raw.githubusercontent.com/{health.REPO_SLUG}/main/{path}")
+            data = (ROOT / path).read_bytes()
+            response.read.return_value = data
+            api.reset_mock()
+            with mock.patch.dict(os.environ, GH_TOKEN="dummy"):
+                self.assertEqual(health.probe((name, url)), (None, None))
+            req = get.call_args.args[0]
+            self.assertEqual(req.full_url, url)
+            self.assertFalse(req.has_header("Authorization"))
+            api.assert_not_called()
+
+            # Local builds can legitimately be ahead of the published branch.
+            published = data + b"\n"
+            response.read.return_value = published
+            api.return_value = {"encoding": "base64", "path": path, "content": base64.encodebytes(published)}
+            self.assertEqual(health.probe((name, url)), (None, None))
+            api.assert_called_once_with(f"repos/{health.REPO_SLUG}/contents/{path}?ref=main")
+            for bad in (data[:-1], b"\xef\xbb\xbf" + data, b"", b"wrong release"):
+                response.read.return_value = bad
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    health.probe((name, url))
+            with mock.patch("health.api", side_effect=urllib.error.HTTPError(url, 404, "gone", {}, None)):
+                with self.assertRaisesRegex(ValueError, "could not verify main"):
+                    health.probe((name, url))
+
+    @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_STEP_SUMMARY="")
+    @mock.patch("health.api", return_value={"archived": False, "pushed_at": "2099-01-01T00:00:00Z"})
+    @mock.patch("health.audit_sizes", return_value=[])
+    @mock.patch("health.audit_profiles", return_value=[])
+    def test_mobile_outage_is_rechecked_without_skipping_route_checks(self, profiles, sizes, api):
+        def simulate(item, primary_only=False):
+            name, url = item
+            if name == "shadowrocket":
+                if corrupt:
+                    raise ValueError("content mismatch")
+                if not primary_only or not recovered:
+                    raise TimeoutError()
+            if name in health.MOBILE_FILES or name in health.GEOX_URLS:
+                return None, None
+            return {"sample.invalid"}, None
+
+        prior = {"ongoing-offline-shadowrocket"}
+        for recovered, corrupt, prev, code, count in (
+                (True, False, prior, 0, 2), (False, False, set(), 0, 1),
+                (False, False, {"offline-shadowrocket"}, 1, 1), (False, False, prior, 0, 1),
+                (False, True, prior, 1, 1)):
+            out = io.StringIO()
+            with mock.patch("health.previous_warnings", return_value=prev), \
+                    mock.patch("health.probe", side_effect=simulate), contextlib.redirect_stdout(out):
+                self.assertEqual(health.run(), code)
+            self.assertIn(f"{count}/2 mobile files", out.getvalue())
+            self.assertIn("8/8 lists", out.getvalue())
+        self.assertEqual(profiles.call_count, 5)
 
     @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
     def test_manual_audit_reports_unavailable_resources_immediately(self):

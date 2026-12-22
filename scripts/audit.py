@@ -85,7 +85,7 @@ def mirror_missing(exc):
     return isinstance(exc, urllib.error.HTTPError) and exc.code in (404, 410)
 
 
-def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
+def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True, *, encoding="utf-8-sig"):
     """Fetch UTF-8 text with retry; cross-check secondary mirrors on transient CDN 403/5xx flakes."""
     req_headers = {"User-Agent": "proxy-rules-hub-healthcheck/3.0"}
     if headers:
@@ -108,7 +108,7 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
                     length = r.headers.get("Content-Length")
                     if length and int(length) != len(data):
                         raise http.client.IncompleteRead(b"")
-                    text = data.decode("utf-8-sig")
+                    text = data.decode(encoding)
                     if _looks_like_html_text(text):
                         raise HtmlInterstitialError("unexpected HTML response")
                     return text

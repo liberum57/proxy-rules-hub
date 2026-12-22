@@ -317,6 +317,11 @@ class MobileAndWindowsToolsTests(unittest.TestCase):
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-File", str(ROOT / "tests/test_guard.ps1")], check=True, timeout=45)
 
+    @unittest.skipUnless(os.name == "nt", "Requires Windows PowerShell")
+    def test_verge_release_checks(self):
+        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", str(ROOT / "tests/test_verge_release.ps1")], check=True, timeout=30)
+
     @unittest.skipUnless(os.name == "nt" and NODE, "Requires Windows PowerShell and Node.js")
     def test_verge_sync_tool_validates_backs_up_and_rolls_back(self):
         sync_ps1 = str(ROOT / "tools/Sync-VergeScript.ps1")

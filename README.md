@@ -22,7 +22,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 ## Windows 11
 
 1. 保持 Rule（规则）、TUN Mode（虚拟网卡）、Strict Route（严格路由）、IPv6 开启。额外 DNS Override（DNS 覆写）和 System Proxy（系统代理）关闭。全局扩展脚本适用于各配置，单配置的扩展脚本或合并项仍可能二次覆盖，保持空白。
-2. 双击 `tools/Update-VergeScript.cmd`。它要求干净的 main 工作树、指定 origin 和已验证的 main 提交，校验脚本与节点策略后用 Mihomo 做离线语法检查。需 Node.js、Git、GeoIP、GeoSite 和本机内核。自定义内核路径可用 `MIHOMO_BIN`。
+2. 双击 `tools/Update-VergeScript.cmd`。需干净的 `main` 工作树、指定的 origin、Git、Node.js、GeoIP、GeoSite 和本机内核（可用 `MIHOMO_BIN` 指定）。工具拉取后先通过 GitHub 公开接口核对该提交的 `build.yml` 推送记录。只有工作流及 `build`、`guard-tests` 两项都成功才快进合并，再校验文件、节点策略和内核语法。无需令牌。CI 排队、失败或接口重试后仍不可用时，保留当前工作树与已安装脚本，稍后再试。本地验证与回滚不依赖该接口。
 3. 更新后在 Profiles（订阅）点击 Reactivate Profile（重新激活订阅），返回命令窗口按 Enter 核验。失败时有备份且文件未被再次改动才自动恢复磁盘副本，恢复后仍需再次激活并核对内核。核对前暂停敏感会话。直接运行 PS1 仅同步文件，便于 AI 按步骤操作。
 4. `tools/Rollback-VergeScript.cmd` 默认跳过撤销副本、失败副本、同内容及无标记的旧备份。保留最近 10 份，正式回滚要求文件可追溯到 main 历史。使用 `Test-VergeScriptSync.ps1 -ReferenceScript <已验证版本文件>` 核对旧版。
 5. [AI-TUN-Guard](tools/windows-ai-tun-guard/README.md) 单独安装。同步 JS 不会升级其受保护副本。它按程序路径和本地源地址保护，浏览器及其他程序代发流量不在承诺范围。关闭 TUN 前退出敏感会话。
@@ -57,6 +57,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 ```powershell
 python -W error scripts/build.py
+$env:REQUIRE_MIHOMO_TESTS = '1'
 python -m unittest discover -s tests -v
 python scripts/check_public.py --staged
 python scripts/health.py
@@ -69,7 +70,9 @@ python scripts/health.py
 ### 每日巡检和通知
 
 - 每天新加坡时间 10:17 计划运行。检查 HEAD 隐私、生成一致性、真实 Mihomo 分流和 DNS、8 份列表、72 个代表域名（覆盖全部显式 AI 域名后缀）、4 个 Geo 数据库及 3 个上游仓库。GitHub 可能延迟调度。Windows 的 `guard-tests` 仅在推送、PR 与手动触发时运行。
-- 分流回归、证书与完整性错误、无效规则立即失败。必要文件 HTTP 404/410 首次发现立即失败，同一任务中该资源持续缺失则只记摘要，恢复后再报。手动和推送检查仍严格验证全部依赖。
-- 临时网络错误、下载截断或返回 HTML 拦截页时会重试、检查备用源，并并发复查客户端实际使用的地址。按资源分别计数。主地址连续 4 轮不可用时提醒一次，备用源时好时坏也累计。全部来源连续 2 轮不可用时提前提醒或升级。全面中断已经提醒过，随后只有备用源恢复时不会重复提醒。主地址恢复后该资源重新计数。
-- 定时任务通过检查注解去重。读取最近 10 次已结束的定时任务时跳过取消、超时和未留下可用状态的失败任务。历史读取失败会重试，仍不可用时推迟普通超时的升级，严重错误继续报告。手动运行完整巡检时，必要资源经重试仍不可用会直接报错。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
+- 每日和手动巡检还会匿名下载表中两个手机端文件并逐字节比较。与当前构建不同会再查 GitHub 上的 `main` 文件，以兼容本地尚未推送或巡检期间又有新提交的情况。这里只验证下载地址和文件内容，手机是否加载仍需核对版本标记。
+- 分流回归、证书与完整性错误、无效规则立即失败。推送检查严格验证构建依赖。手动巡检经重试仍取不到必要文件也会失败。
+- 定时巡检对临时网络错误、下载截断和 HTML 拦截页做重试与复查。上游 CDN 有备用源，手机配置只检查真实下载地址。主地址连续 4 轮不可用时提醒一次，全部来源连续 2 轮不可用时提前提醒或升级。HTTP 404/410 首次发现立即提醒。
+- 同一任务按资源去重。文件缺失或全面中断已提醒后，即使 404、410、超时和仅备用源可用交替出现，也只记摘要。主地址恢复后重新计数。其他资源独立计数，分流和完整性错误始终报告。
+- 读取最近 10 次已结束的定时任务注解时，跳过取消、超时和未留下可用状态的失败任务。历史读取失败会重试，仍不可用时推迟普通超时的升级，严重错误继续报告。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
 - 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。邮件取决于 [GitHub Actions 通知设置](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications)。平台级失败和核心测试失败仍可能产生通知。

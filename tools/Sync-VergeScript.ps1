@@ -3,6 +3,7 @@
   Safe one-click GitHub sync & rollback tool for Clash Verge Rev Global Extend Script.
   - Zero background tasks / zero third-party services.
   - Supports domestic & overseas networks (auto-uses Verge TUN or local mixed-port proxy if needed).
+  - Requires successful push CI for the exact fetched main commit before merging.
   - Pre-validates JS syntax, main() output, and Mihomo core syntax before touching Verge.
   - Preserves old Script.js on failure and keeps timestamped backups for one-click rollback.
 
@@ -109,6 +110,47 @@ function Invoke-Git([string[]]$GitArgs, [string]$ProxyUrl = "") {
     }
 }
 
+function Get-ReleaseChecks([string]$Route, [string]$DataDir) {
+    $request = @{
+        Uri = "https://api.github.com/repos/liberum57/proxy-rules-hub/actions/$Route"
+        Headers = @{ Accept = "application/vnd.github+json" }
+        TimeoutSec = 12
+        MaximumRedirection = 0
+        ErrorAction = "Stop"
+    }
+    try {
+        return Invoke-RestMethod @request
+    } catch {
+        $port = Get-VergeMixedPort $DataDir
+        if (Test-LocalPortOpen $port) { $request.Proxy = "http://127.0.0.1:$port" }
+        Start-Sleep -Seconds 2
+        try { return Invoke-RestMethod @request }
+        catch { throw "Cannot verify GitHub Actions. Retry later. Existing Verge script untouched. $($_.Exception.Message)" }
+    }
+}
+
+function Assert-ReleaseChecks([string]$Commit, [string]$DataDir) {
+    # Never filter for success. Pending or failed runs must not expose an older success.
+    $route = "workflows/build.yml/runs?branch=main&event=push&head_sha=$Commit&per_page=1"
+    $runs = (Get-ReleaseChecks $route $DataDir).workflow_runs
+    if (!$runs -or @($runs).Count -ne 1) { throw "No push CI found for $Commit. Wait for GitHub Actions and retry." }
+    $run = $runs[0]
+    if ($run.head_sha -cne $Commit -or $run.head_branch -cne "main" -or $run.event -cne "push" -or
+        $run.path -cne ".github/workflows/build.yml" -or $run.id -notmatch '^[0-9]+$' -or
+        $run.status -cne "completed" -or $run.conclusion -cne "success") {
+        throw "Push CI not verified for $Commit ($($run.status) $($run.conclusion)). Check GitHub Actions and retry."
+    }
+    $jobs = (Get-ReleaseChecks "runs/$($run.id)/jobs?filter=latest" $DataDir).jobs
+    foreach ($name in "build", "guard-tests") {
+        $job = @($jobs | Where-Object { $_.name -ceq $name })
+        if ($job.Count -ne 1 -or $job[0].run_id -ne $run.id -or $job[0].head_sha -cne $Commit -or
+            $job[0].status -cne "completed" -or $job[0].conclusion -cne "success") {
+            throw "Required job $name did not pass for $Commit in run $($run.id). Existing Verge script untouched."
+        }
+    }
+    Write-Host "      Push CI passed (run $($run.id), build + guard-tests)."
+}
+
 function Sync-RepositoryFromGitHub([string]$DataDir) {
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         throw "git is not installed or not in PATH."
@@ -147,6 +189,7 @@ function Sync-RepositoryFromGitHub([string]$DataDir) {
 
     $release = Invoke-Git @("rev-parse", "--verify", "origin/main^{commit}")
     if ($release.ExitCode -ne 0 -or $release.Output -notmatch '^[a-f0-9]{40}$') { throw "No validated main release." }
+    Assert-ReleaseChecks $release.Output $DataDir
     $merge = Invoke-Git @("merge", "--ff-only", $release.Output)
     if ($merge.ExitCode -ne 0) {
         throw "Fast-forward merge failed (existing Verge Script.js untouched): $($merge.Output)"

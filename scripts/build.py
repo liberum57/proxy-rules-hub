@@ -26,7 +26,10 @@ DIST_DIR = os.path.join(ROOT, "dist")
 # avoids unofficial testingcf alias WAF/403 flakes & future deprecation).
 JSDELIVR_HOST = "cdn.jsdelivr.net"
 REPO_SLUG = "liberum57/proxy-rules-hub"
-SHADOWROCKET_UPDATE_URL = f"https://raw.githubusercontent.com/{REPO_SLUG}/main/dist/shadowrocket/rules.conf"
+MOBILE_FILES = {"flclash": "dist/clash-verge/Script.js", "shadowrocket": "dist/shadowrocket/rules.conf"}
+MOBILE_URLS = {name: f"https://raw.githubusercontent.com/{REPO_SLUG}/main/{path}"
+               for name, path in MOBILE_FILES.items()}
+SHADOWROCKET_UPDATE_URL = MOBILE_URLS["shadowrocket"]
 
 RULES_VERSION_RE = re.compile(r"rules-version:\s*([a-f0-9]{12})")
 SOURCE_VERSION_RE = re.compile(r"source-version:\s*([a-f0-9]{8})")

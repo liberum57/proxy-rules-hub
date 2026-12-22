@@ -33,6 +33,9 @@ jobs:
       - name: Offline Guard ACL and firewall tests
         shell: powershell
         run: ./tests/test_guard.ps1
+      - name: Offline Verge release checks
+        shell: powershell
+        run: ./tests/test_verge_release.ps1
 
   build:
     name: ${{ github.event_name == 'schedule' && 'daily-build' || 'build' }}
@@ -116,7 +119,7 @@ jobs:
       - name: Generate files to audit
         run: python3 -W error scripts/build.py
 
-      - name: Check upstream rules, representative domains and repository health
+      - name: Check mobile downloads, upstream rules, representative domains and repository health
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -W error scripts/health.py

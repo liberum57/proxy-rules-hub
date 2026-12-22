@@ -1,4 +1,5 @@
-"""Daily checks. Route decisions use the actual eight lists, including fallback responses."""
+"""Audit upstream resources, Shadowrocket routing and the files served to mobile clients."""
+import base64
 import concurrent.futures
 import datetime as dt
 import http.client
@@ -12,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from audit import (HtmlInterstitialError, audit_profiles, audit_sizes, check_binary, fetch_text, shadowrocket_list_urls)
-from build import GEOX_URLS, SHADOWROCKET_RULES_URLS, SHADOWROCKET_UPDATE_URL
+from build import GEOX_URLS, MOBILE_FILES, MOBILE_URLS, REPO_SLUG, SHADOWROCKET_RULES_URLS, SHADOWROCKET_UPDATE_URL
 
 STATE_UNKNOWN_TOKEN = "__state_unknown__"
 TRANSIENT_API_CODES = {408, 429, 500, 502, 503, 504}
@@ -48,7 +49,7 @@ def api(path, attempts=3):
 def previous_warnings(job_name="upstream-health"):
     if os.getenv("GITHUB_EVENT_NAME") != "schedule":
         return set()
-    root = "repos/" + os.getenv("GITHUB_REPOSITORY", "liberum57/proxy-rules-hub")
+    root = "repos/" + os.getenv("GITHUB_REPOSITORY", REPO_SLUG)
     runs = api(root + "/actions/workflows/build.yml/runs?event=schedule&status=completed&per_page=10")
     for run in runs["workflow_runs"]:
         if str(run["id"]) == os.getenv("GITHUB_RUN_ID") or run.get("conclusion") == "cancelled":
@@ -86,19 +87,32 @@ def network_state(previous, name):
     kind, resource = name.split("-", 1)
     primary, offline = "cdn-" + resource, "offline-" + resource
     primary_sent, primary_count = parse_streak(previous, primary)
-    offline_sent, offline_count = parse_streak(previous, offline)
+    _, offline_count = parse_streak(previous, offline)
     # Older runs only recorded the active symptom. Reuse their last known count.
     days = max(primary_count, offline_count) + 1
     down = offline_count + 1 if kind == "offline" else 0
-    if offline_sent or down >= OFFLINE_LIMIT:
-        alert = None if offline_sent else f"{offline} ({down}/{OFFLINE_LIMIT})"
-        return ["ongoing-" + offline], alert, True
+    if down >= OFFLINE_LIMIT:
+        return ["ongoing-" + offline], f"{offline} ({down}/{OFFLINE_LIMIT})", True
     tokens = [offline] if down else []
     if primary_sent or days >= PRIMARY_LIMIT:
         alert = None if primary_sent else f"primary-{resource} ({days}/{PRIMARY_LIMIT})"
         return tokens + ["ongoing-" + primary], alert, True
     tokens.append(primary if days == 1 else f"{primary}#{days}")
     return tokens, None, False
+
+
+def prior_outage(previous, name):
+    """Keep a notified outage open across HTTP/transport changes until a clean probe.
+
+    A primary-only warning may still escalate if the mirrors also fail.
+    The build job uses bare resource names for exhausted retries.
+    """
+    resource = re.sub(r"^(?:missing|offline|cdn)-", "", name)
+    for prefix in ("ongoing-missing-", "ongoing-offline-", "ongoing-"):
+        token = prefix + resource
+        if token in previous:
+            return token
+    return None
 
 
 def report(summary, failed, degraded, job_name="upstream-health", notes=(), thresholds=None):
@@ -118,8 +132,13 @@ def report(summary, failed, degraded, job_name="upstream-health", notes=(), thre
     tokens, triggered, ongoing_names = [], [], []
     for name in sorted(degraded):
         limit = thresholds.get(name, 2)
+        prior = prior_outage(previous, name)
+        if prior:
+            tokens.append(prior)
+            ongoing_names.append(name)
+            continue
         if limit <= 0:
-            notes = [*notes, f"Optional test dependency unavailable: {name}"]
+            notes = [*notes, f"Optional resource unavailable: {name}"]
             continue
         if manual:
             triggered.append(name)
@@ -136,14 +155,11 @@ def report(summary, failed, degraded, job_name="upstream-health", notes=(), thre
             elif notified:
                 ongoing_names.append(name)
             continue
-        ongoing, prev_count = parse_streak(previous, name)
+        _, prev_count = parse_streak(previous, name)
         count = prev_count + 1
-        if ongoing or count >= limit:
+        if count >= limit:
             tokens.append("ongoing-" + name)
-            if ongoing:
-                ongoing_names.append(name)
-            else:
-                triggered.append(f"{name} ({count}/{limit})")
+            triggered.append(f"{name} ({count}/{limit})")
         else:
             tokens.append(name if count == 1 else f"{name}#{count}")
     if tokens:
@@ -181,8 +197,30 @@ def listed(body, name):
     return entries
 
 
+def check_mobile(name, url, attempts):
+    # Probe the exact public client URL, without credentials or a mirror.
+    text, _ = fetch_text(url, attempts=attempts, allow_fallback=False, encoding="utf-8")
+    body = text.encode("utf-8")
+    path = MOBILE_FILES[name]
+    if body and body == Path(path).read_bytes():
+        return
+    # A local pre-push build or a later push may differ from the checkout.
+    # Only accept a different response if GitHub independently confirms its bytes.
+    try:
+        data = api(f"repos/{REPO_SLUG}/contents/{path}?ref=main")
+    except (OSError, ValueError, http.client.HTTPException):
+        # An API error is not evidence that the public file is missing.
+        raise ValueError(f"Downloaded {path} differs from the build; could not verify main") from None
+    if (not body or data.get("encoding") != "base64" or data.get("path") != path
+            or body != base64.b64decode(data["content"])):
+        raise ValueError(f"Downloaded {path} differs from published main")
+
+
 def probe(item, primary_only=False):
     name, url = item
+    if name in MOBILE_FILES:
+        check_mobile(name, url, attempts=1 if primary_only else 3)
+        return None, None
     if name in GEOX_URLS:
         return None, check_binary(url, allow_fallback=not primary_only)
     text, warning = fetch_text(url, attempts=1 if primary_only else 3, allow_fallback=not primary_only)
@@ -190,8 +228,8 @@ def probe(item, primary_only=False):
 
 
 def run():
-    sr = Path("dist/shadowrocket/rules.conf").read_text("utf8")
-    js = Path("dist/clash-verge/Script.js").read_text("utf8")
+    sr = Path(MOBILE_FILES["shadowrocket"]).read_text("utf8")
+    js = Path(MOBILE_FILES["flclash"]).read_text("utf8")
     domains, rules = shadowrocket_list_urls(sr)
     if (len(domains), len(rules)) != (2, 6) or domains | rules != set(SHADOWROCKET_RULES_URLS.values()):
         raise ValueError("Unexpected remote lists")
@@ -202,11 +240,18 @@ def run():
     repos = {re.search(r"/gh/([^/]+/[^/@]+)@", u).group(1) for u in resources.values()}
     if len(repos) < 3:
         raise ValueError("Missing upstream repositories")
+    resources.update(MOBILE_URLS)
+    mobile_ok = set()
     public, retry, failed, degraded, thresholds, notes = {}, [], [], set(), {}, []
 
+    def record_success(name, url, entries):
+        if name in MOBILE_FILES:
+            mobile_ok.add(name)
+        elif entries:
+            public[url] = entries
+
     def record_error(name, exc):
-        # Only deduplicate permanent HTTP missing-file incidents. Unexpected content,
-        # certificate errors and real route failures must always fail the check.
+        # Content, certificate and route failures are never suppressed.
         cause = exc.__cause__ or exc
         if isinstance(cause, urllib.error.HTTPError) and cause.code in (404, 410):
             key = "missing-" + name
@@ -222,8 +267,7 @@ def run():
             name, url = futures[job]
             try:
                 entries, warning = job.result()
-                if entries:
-                    public[url] = entries
+                record_success(name, url, entries)
                 if warning:
                     # Fallback mirror verified healthy; only primary CDN had a transient error.
                     retry.append((name, url, True))
@@ -244,11 +288,11 @@ def run():
             name, url, mirror_ok = rechecks[job]
             try:
                 entries, _ = job.result()
-                if entries:
-                    public[url] = entries
+                record_success(name, url, entries)
             except TimeoutError:
                 if name in {"mmdb", "asn"}:
-                    notes.append(f"Optional Geo database unavailable: {name}")
+                    degraded.add(name)
+                    thresholds[name] = 0
                 else:
                     key = ("cdn-" if mirror_ok else "offline-") + name
                     degraded.add(key)
@@ -278,7 +322,8 @@ def run():
     else:
         print("Domain audit incomplete. Not all lists could be fetched.")
     summary = (f"{len(public)}/8 lists, {sum(map(len, services.values())) if len(public) == 8 else 0} domains, "
-               f"4 GeoX targets, {len(repos)} upstreams. Degraded: {', '.join(sorted(degraded)) or 'none'}.")
+               f"4 GeoX targets, {len(repos)} upstreams, {len(mobile_ok)}/{len(MOBILE_FILES)} mobile files. "
+               f"Degraded: {', '.join(sorted(degraded)) or 'none'}.")
     return report(summary, failed, degraded, notes=notes, thresholds=thresholds)
 
 
