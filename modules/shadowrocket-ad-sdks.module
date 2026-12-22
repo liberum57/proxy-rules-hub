@@ -1,10 +1,11 @@
-#!name=第三方广告联盟开屏拦截
-#!desc=拦截五大国内广告联盟 15 个精准子域（0 MITM、0 解密、0 JS），需要看激励广告时可单独关闭。
+#!name=广告联盟
+#!desc=日常开启。5 家广告联盟的 15 条域名后缀，无需证书。看广告领权益或解锁失败时可单独关闭。
 #!homepage=https://github.com/liberum57/proxy-rules-hub
 #!raw-url=https://raw.githubusercontent.com/liberum57/proxy-rules-hub/main/modules/shadowrocket-ad-sdks.module
 #!system=ios
 #!date=2026-12-22
-# Pure domain rules only: zero MITM decryption, zero remote JS scripts, zero broad root domains.
+
+# 匹配列出的广告主机及其下级域名，无法按 App 或广告位区分。
 
 [Rule]
 # 穿山甲（巨量引擎）

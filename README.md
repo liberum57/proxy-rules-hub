@@ -45,6 +45,24 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 3. `Settings（设置）→ Proxy（代理）→ Proxy Type（代理类型）` 设为 **`None（无）`**（纯 TUN 模式，不挂本地系统 HTTP 代理），重连一次开关生效。
 4. iOS `Settings（设置）→ General（通用）→ Background App Refresh（后台 App 刷新）` 允许 Shadowrocket；应用内 `Settings（设置）→ Config（配置）` 开启 `Auto Background Update（自动后台更新）`，间隔 `1` 天。
 
+### Shadowrocket 去广告模块
+
+三个远程模块独立于 `rules.conf`，不会随主配置自动安装。Windows 和 Android 无需导入。日常只启用前两项，保留原有节点、DNS 和 `Config（配置）` 路由模式。
+
+| 模块 | 建议 | 远程地址（复制链接） |
+|---|---|---|
+| 基础去广告 | 开。8 款 App 的 26 个精确主机 | [shadowrocket-startup-ads.module](https://raw.githubusercontent.com/liberum57/proxy-rules-hub/main/modules/shadowrocket-startup-ads.module) |
+| 广告联盟 | 开。5 家联盟的 15 个广告域名后缀 | [shadowrocket-ad-sdks.module](https://raw.githubusercontent.com/liberum57/proxy-rules-hub/main/modules/shadowrocket-ad-sdks.module) |
+| 开屏增强 | 默认不添加。只在微博、哔哩哔哩或小红书仍有开屏广告且接受解密时使用 | [shadowrocket-startup-enhanced.module](https://raw.githubusercontent.com/liberum57/proxy-rules-hub/main/modules/shadowrocket-startup-enhanced.module) |
+
+1. 在 `Config（配置）→ Modules（模块）→ +` 逐条粘贴地址，点 `Download（下载）`，核对开关。前两项都不需要证书。**旧用户**先刷新已有的两项，旧开屏地址更新后就是基础版。按地址核对，避免重复导入。若另装了本地试用版或仍有旧版副本，先停用它们。
+2. `Settings（设置）→ Modules（模块）→ Auto Background Update（自动后台更新）` 可设为 `1 day（1 天）`。模块、主配置和机场订阅各自更新。后台刷新可能延迟，首次升级请手动确认模块内容。
+3. 看广告解锁失败时单独关闭广告联盟。基础版只拦指定主机，同一主机上的非开屏广告也可能受影响。关闭对应模块、重开目标 App 即可对照。遇到缓存或共用业务接口时可能仍有广告。
+4. **可选增强**只处理微博两个开屏请求、哔哩哔哩开屏列表、小红书两个配置接口。仅对 `app.bilibili.com`、`edith.xiaohongshu.com`、`edith.rnote.com` 禁用 QUIC。HTTPS 解密范围为这三个主机加 `bootrealtime.uve.weibo.com` 和 `bootpreload.uve.weibo.com`，同主机的其他请求也可能被本机解密。此模块不自带证书、远程脚本或启用解密指令。
+5. 确需增强时，先审查全部已启用模块及配置的解密列表。仅使用自己本机生成的 CA。入口为当前配置的 `ⓘ → HTTPS Decryption（HTTPS 解密）→ Certificate（证书）→ Generate New CA Certificate（生成新的 CA 证书）`。安装后按 [Apple 的信任说明](https://support.apple.com/zh-cn/102390)核对并信任自己的证书，启用当前配置的 HTTPS 解密和增强模块。证书及私钥仅留本机。更新或切换主配置后重新核对。出现证书错误、登录或播放异常，先停用增强模块。若仅为去广告开启过解密且不再需要，可一并关掉解密和对应证书的信任。
+
+参考 [Shadowrocket 社区手册](https://github.com/LOWERTOP/Shadowrocket)、[开屏接口与局限](https://github.com/osuphi/shadowrocket-startup-ads/blob/main/Coverage.md)。小火箭真实命中率、启动时间和正常功能须在设备上验证。
+
 ## 分流边界
 
 端口 53 和 853 规则约束进入普通规则匹配的连接。VPN 排除路由、应用内置 DoH 和断开 VPN 后的流量另受系统控制。Windows 和 Android 的联网探测及局域网保留系统解析例外。显式保护海外及 AI 域名，使用纯 IP DoH 作为外部解析器。Mihomo 对每条 PROXY 规则追加同条件 REJECT，阻止不支持 UDP 的节点回落直连。国内裸 IP 与私网允许直连，其他未匹配的 IPv6 地址拒绝。海外域名在进入 IP 规则之前可走代理。Shadowrocket 的 `proxy-dns-server` 用于节点引导，`direct-dns-server` 用于直连域名，代理侧 QUIC 受限。
@@ -71,3 +89,12 @@ python scripts/health.py
 - Geo 下载和巡检均会复核临时网络波动及 HTTP 200 的 HTML 拦截页。主 CDN 故障但备用源可用时连续 4 轮报警，全部来源不可用时连续 2 轮报警。两种情况独立计数，避免限流掩盖全面中断。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
 - 定时任务依据上一次检查注解去重。历史读取失败会重试，仍不可用时保留原计数、推迟普通超时的升级，严重错误继续报告。
 - 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。邮件取决于 [GitHub Actions 通知设置](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications)。平台级失败和核心测试失败仍可能产生通知。
+
+### 去广告模块巡检
+
+同一工作流中的 `module-health` 在推送到 main、手动运行和每日巡检时独立执行，只读，不会自动合并第三方规则。定时和手动运行还会把三个公开下载地址逐份与当前检出版本比对。
+
+- 本地规则只允许经过审核的内容，核对域名、更新地址、解密主机、QUIC 限制及受保护业务主机。构建测试还会检查开屏路径和 jq 响应样例。脚本、证书、扩大解密范围等未经审核的更改会使检查失败。
+- 比对 [秋风](https://github.com/TG-Twilight/AWAvenue-Ads-Rule)、[anti-AD](https://github.com/privacy-protection-tools/anti-AD)、[fmz200](https://github.com/fmz200/wool_scripts) 和 [osuphi](https://github.com/osuphi/shadowrocket-startup-ads) 的内容指纹。只把下载内容作为文本检查，不执行上游脚本。一般变动记录在工作流摘要，关联域名退出参考列表或目标接口改动会显示警告，需人工复核。
+- 发布内容不符或格式损坏会直接失败。定时巡检中，文件缺失首次告警，临时不可达连续两轮告警，持续故障沿用已有去重机制。推送和手动运行对下载失败从严处理。
+- 模块独立维护在 `modules/`。改动后先审查差异，更新 `scripts/module_audit.py` 中对应的已审核指纹和测试，运行 `python -W error scripts/module_audit.py --online` 与全量测试。本机有 jq 时会运行响应样例，云端强制执行。回滚时一并还原相应指纹及测试。主分流的构建入口、版本标记和每日巡检均保持独立。

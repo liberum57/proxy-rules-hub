@@ -1,0 +1,30 @@
+#!name=开屏增强
+#!desc=可选，建议先关闭。仅微博、哔哩哔哩和小红书。需要在本机开启 HTTPS 解密并信任自己的 CA。
+#!homepage=https://github.com/liberum57/proxy-rules-hub
+#!raw-url=https://raw.githubusercontent.com/liberum57/proxy-rules-hub/main/modules/shadowrocket-startup-enhanced.module
+#!system=ios
+#!date=2026-12-22
+
+# 仅在基础拦截不足时启用。解密范围是末尾列出的整个主机，包括同主机的正常请求。
+# 接口参考 osuphi/shadowrocket-startup-ads (2026-12-16.1) 和 fmz200/wool_scripts。
+# 不包含证书、私钥、远程脚本或自动开启解密的指令。
+
+[Rule]
+# 只对下列三个接口主机阻止 QUIC，允许其他主机继续使用原有分流。
+AND,((PROTOCOL,QUIC),(DOMAIN,app.bilibili.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,edith.xiaohongshu.com)),REJECT
+AND,((PROTOCOL,QUIC),(DOMAIN,edith.rnote.com)),REJECT
+
+[Body Rewrite]
+# 哔哩哔哩，仅清空存在且为数组的开屏列表。
+http-response-jq ^https://app\.bilibili\.com/x/v2/splash/(list|show|event/list2)(\?|$) 'if type == "object" and (.data | type) == "object" then reduce ["list","event_list","show"][] as $k (.; if (.data[$k] | type) == "array" then .data[$k] = [] else . end) else . end'
+# 小红书，仅处理两个启动配置接口中的广告字段。
+http-response-jq ^https://edith\.(xiaohongshu|rnote)\.com/api/sns/v[0-9]+/system_service/(config|splash_config)(\?|$) 'if type == "object" and (.data | type) == "object" then del(.data.loading_img, .data.splash) | if (.data.ads_groups | type) == "array" then .data.ads_groups = [] else . end else . end'
+
+[Map Local]
+# 微博，给两个开屏请求返回空对象，避免直接拒绝连接。
+^https://bootrealtime\.uve\.weibo\.com/v[0-9]+/ad/realtime(\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
+^https://bootpreload\.uve\.weibo\.com/v[0-9]+/ad/preload(\?|$) data-type=text data="{}" status-code=200 header="Content-Type:application/json"
+
+[MITM]
+hostname = %APPEND% app.bilibili.com, edith.xiaohongshu.com, edith.rnote.com, bootrealtime.uve.weibo.com, bootpreload.uve.weibo.com
