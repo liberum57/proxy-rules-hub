@@ -80,3 +80,9 @@ python scripts/health.py
 - 同一任务按资源去重。文件缺失或全面中断已提醒后，即使 404、410、超时和仅备用源可用交替出现，也只记摘要。主地址恢复后重新计数。其他资源独立计数，分流和完整性错误始终报告。
 - 读取最近 10 次已结束的定时任务注解时，跳过取消、超时和未留下可用状态的失败任务。历史读取失败会重试，仍不可用时推迟普通超时的升级，严重错误继续报告。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
 - 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。邮件取决于 [GitHub Actions 通知设置](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications)。平台级失败和核心测试失败仍可能产生通知。
+
+### 定时巡检停用保护
+
+- [每周检查](.github/workflows/schedule-watch.yml)计划在新加坡时间周三 11:43 运行。仅在原仓库的 `main` 上使用内置令牌的 `actions: write` 权限，调用 GitHub 启用接口维护自身和 `build.yml`，不检出代码、不写提交。手动暂停会保留。
+- 每周检查只认最近 72 小时内成功的定时巡检，推送和手动运行不计入。发现因不活跃停用时自动恢复，复核状态后补跑一次。读写接口短时失败会重试，补跑请求只发一次。恢复成功不另发通知，无法核验或长期没有成功巡检时通过 Actions 失败通知提醒。
+- GitHub [规定公开仓库连续 60 天无活动会暂停定时任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)，未保证对已启用任务调用接口会重置计时。若两者均停用，需在 [Actions（操作）](https://github.com/liberum57/proxy-rules-hub/actions) 中对两者分别点 `Enable workflow（启用工作流）`。只停用每周检查即可撤销自动维护。

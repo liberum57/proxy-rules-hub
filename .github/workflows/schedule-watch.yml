@@ -1,0 +1,66 @@
+name: Check daily audit schedule
+
+on:
+  schedule:
+    # Wednesdays at 11:43 Singapore time.
+    - cron: "43 3 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: audit-schedule-watch
+
+jobs:
+  check:
+    if: github.repository == 'liberum57/proxy-rules-hub' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Check scheduled runs and recover inactivity
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import datetime as dt
+          import json
+          import subprocess
+          import time
+
+          base = "repos/liberum57/proxy-rules-hub/actions/workflows/"
+          daily = base + "build.yml"
+
+          def api(path, method="GET", *args):
+              # Never retry a dispatch with an ambiguous response.
+              for attempt in range(3):
+                  try:
+                      out = subprocess.check_output(["gh", "api", "--method", method, path, *args],
+                                                    text=True, timeout=25)
+                      return json.loads(out or "{}")
+                  except (subprocess.SubprocessError, ValueError):
+                      if method == "POST" or attempt == 2:
+                          raise SystemExit(f"GitHub API failed: {method} {path}")
+                      time.sleep(5 * (attempt + 1))
+
+          for path in (base + "schedule-watch.yml", daily):
+              state = api(path)["state"]
+              if state == "disabled_manually":
+                  continue
+              if state not in ("active", "disabled_inactivity"):
+                  raise SystemExit(f"Unexpected state for {path}: {state}")
+              # Best-effort refresh. Never toggle off or create a commit.
+              api(path + "/enable", "PUT")
+              if api(path)["state"] != "active":
+                  raise SystemExit(f"Could not verify activation of {path}")
+              if path != daily:
+                  continue
+              if state == "disabled_inactivity":
+                  api(daily + "/dispatches", "POST", "-f", "ref=main")
+                  print("Daily audit re-enabled and catch-up run requested.")
+                  continue
+              runs = api(daily + "/runs?event=schedule&branch=main&status=success&per_page=1")["workflow_runs"]
+              cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=72)
+              if not runs or dt.datetime.fromisoformat(runs[0]["created_at"].replace("Z", "+00:00")) < cutoff:
+                  raise SystemExit("No successful daily schedule in 72 hours. Check build.yml in Actions.")
+              print("Daily schedule active and recent.")
