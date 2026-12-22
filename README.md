@@ -27,6 +27,8 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 4. `tools/Rollback-VergeScript.cmd` 默认跳过撤销副本、失败副本、同内容及无标记的旧备份。保留最近 10 份，正式回滚要求文件可追溯到 main 历史。使用 `Test-VergeScriptSync.ps1 -ReferenceScript <已验证版本文件>` 核对旧版。
 5. [AI-TUN-Guard](tools/windows-ai-tun-guard/README.md) 单独安装。同步 JS 不会升级其受保护副本。它按程序路径和本地源地址保护，浏览器及其他程序代发流量不在承诺范围。关闭 TUN 前退出敏感会话。
 
+核验工具 `tools/Test-VergeScriptSync.ps1` 会比对正在使用的 Geo 下载地址、更新周期和数据模式。GeoIP 或 GeoSite 文件超过 96 小时未修改时，默认用 Node.js 的内置 fetch（建议 Node.js 22 或更新版本）从脚本指定的 CDN 读取相应文件，在本机比较 SHA-256。内容相同就不报过期，无法联网时明确提示未核实。只读检查不覆盖数据库，不上传本机文件。加 `-Offline` 可跳过联网比较。
+
 ## Android · FlClash
 
 以下只列需要改动的项，其余保持 v0.9.7 官方默认即可：
@@ -51,7 +53,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 ## 构建与告警
 
-日常只编辑 `custom.yaml`。使用 GitHub noreply 提交身份，首次克隆可用 `git config --local core.hooksPath .githooks` 开启本地提交前检查。不要依赖公开推送后的 CI 保护已泄露内容。
+日常只编辑 `custom.yaml`。每个分类只写一次。添加域名时把空列表 `[]` 去掉，另起一行写 `  - example.com`。构建时拒绝重复分类、空域名、超长域名和跨分类冲突。使用 GitHub noreply 提交身份，首次克隆可用 `git config --local core.hooksPath .githooks` 开启本地提交前检查。不要依赖公开推送后的 CI 保护已泄露内容。
 
 ```powershell
 python -W error scripts/build.py
@@ -66,8 +68,8 @@ python scripts/health.py
 
 ### 每日巡检和通知
 
-- 每天新加坡时间 10:17 计划运行（仅在 GitHub 云端 Linux Runner 执行，不含离线的 `guard-tests` Windows 云端作业；`guard-tests` 仅在推送、PR 与手动触发时运行）。检查 HEAD 隐私、生成一致性、真实 Mihomo 分流和 DNS、8 份列表、65 个代表域名、4 个 Geo 数据库及 3 个上游仓库。GitHub 可能延迟调度。
+- 每天新加坡时间 10:17 计划运行。检查 HEAD 隐私、生成一致性、真实 Mihomo 分流和 DNS、8 份列表、72 个代表域名（覆盖全部显式 AI 域名后缀）、4 个 Geo 数据库及 3 个上游仓库。GitHub 可能延迟调度。Windows 的 `guard-tests` 仅在推送、PR 与手动触发时运行。
 - 分流回归、证书与完整性错误、无效规则立即失败。必要文件 HTTP 404/410 首次发现立即失败，同一任务中该资源持续缺失则只记摘要，恢复后再报。手动和推送检查仍严格验证全部依赖。
-- Geo 下载和巡检均会复核临时网络波动及 HTTP 200 的 HTML 拦截页。主 CDN 故障但备用源可用时连续 4 轮报警，全部来源不可用时连续 2 轮报警。两种情况独立计数，避免限流掩盖全面中断。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
-- 定时任务依据上一次检查注解去重。历史读取失败会重试，仍不可用时保留原计数、推迟普通超时的升级，严重错误继续报告。
+- 临时网络错误、下载截断或返回 HTML 拦截页时会重试、检查备用源，并并发复查客户端实际使用的地址。按资源分别计数。主地址连续 4 轮不可用时提醒一次，备用源时好时坏也累计。全部来源连续 2 轮不可用时提前提醒或升级。全面中断已经提醒过，随后只有备用源恢复时不会重复提醒。主地址恢复后该资源重新计数。
+- 定时任务通过检查注解去重。读取最近 10 次已结束的定时任务时跳过取消、超时和未留下可用状态的失败任务。历史读取失败会重试，仍不可用时推迟普通超时的升级，严重错误继续报告。手动运行完整巡检时，必要资源经重试仍不可用会直接报错。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
 - 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。邮件取决于 [GitHub Actions 通知设置](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications)。平台级失败和核心测试失败仍可能产生通知。

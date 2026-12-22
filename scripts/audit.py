@@ -93,7 +93,10 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
 
     def _fetch_once(target):
         last_exc = None
-        for attempt in range(1, attempts + 1):
+        # Each mirror is a separate fallback. Leave time for the final primary
+        # recheck and state reporting if all twelve resources fail together.
+        budget = attempts if target == url else 1
+        for attempt in range(1, budget + 1):
             try:
                 req = urllib.request.Request(target, headers=req_headers, method="GET")
                 with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -102,6 +105,9 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
                     data = r.read(12 * 1024 * 1024 + 1)
                     if len(data) > 12 * 1024 * 1024:
                         raise ValueError("oversized text resource")
+                    length = r.headers.get("Content-Length")
+                    if length and int(length) != len(data):
+                        raise http.client.IncompleteRead(b"")
                     text = data.decode("utf-8-sig")
                     if _looks_like_html_text(text):
                         raise HtmlInterstitialError("unexpected HTML response")
@@ -114,7 +120,7 @@ def fetch_text(url, timeout=20, attempts=3, headers=None, allow_fallback=True):
                 if not is_transient_error(exc):
                     raise
                 last_exc = exc
-                if attempt < attempts:
+                if attempt < budget:
                     time.sleep(attempt * 2)
         raise last_exc
 

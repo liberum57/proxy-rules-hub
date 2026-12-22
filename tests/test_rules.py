@@ -6,6 +6,7 @@ Runs with Python stdlib unittest (zero extra dependencies, zero network calls).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -37,6 +38,18 @@ class BinaryAndTextHealthTests(unittest.TestCase):
     @staticmethod
     def http_error(url, code, msg="Error"):
         return HTTPError(url, code, msg, {}, None)
+
+    @mock.patch("audit.time.sleep")
+    @mock.patch("audit.urllib.request.urlopen")
+    def test_partial_text_download_retries_and_bounds_total_outage(self, get, sleep):
+        good = b"example.invalid\n"
+        get.side_effect = [self.response(200, "4096", good), self.response(200, str(len(good)), good)]
+        self.assertEqual(audit.fetch_text(self.jsd_txt_url), (good.decode(), None))
+        get.reset_mock()
+        get.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            audit.fetch_text(self.jsd_txt_url)
+        self.assertEqual(get.call_count, 5)
 
     @mock.patch("audit.time.sleep")
     @mock.patch("audit.urllib.request.urlopen")
@@ -136,6 +149,18 @@ class BinaryAndTextHealthTests(unittest.TestCase):
 
 
 class CustomYamlParserTests(unittest.TestCase):
+    def test_ambiguous_or_invalid_rules_fail_before_generation(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "custom.yaml"
+            for bad in ["proxy_domains: []\n  - a.test", "direct_domains:\ndirect_domains:",
+                        "reject_domains:\n  - *. ", "proxy_domains:\n  - 'a.test",
+                        "direct_domains:\n  -example.com", "direct_domains:\n  - " + "x" * 64 + ".test",
+                        "proxy_domains:\n  - " + ".".join(["a" * 63] * 4)]:
+                with self.subTest(bad=bad):
+                    path.write_text(bad, encoding="utf8")
+                    with self.assertRaises(ValueError):
+                        builder.parse_custom_yaml(path)
+
     def test_parse_sanitizes_wildcards_and_rejects_invalid_domains(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             p = Path(tmpdir) / "custom.yaml"
@@ -186,6 +211,13 @@ class CustomYamlParserTests(unittest.TestCase):
 
 
 class GeneratedDistRegressionTests(unittest.TestCase):
+    def test_all_ai_pins_have_cross_client_route_and_dns_probes(self):
+        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
+        hosts = [host for group in services.values() for host in group]
+        self.assertEqual(len(hosts), len(set(hosts)))
+        for suffix in builder.AI_SUFFIXES:
+            self.assertTrue(any(h == suffix or h.endswith("." + suffix) for h in services["ai"]), suffix)
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.cfg = builder.parse_custom_yaml(builder.CUSTOM_YAML)

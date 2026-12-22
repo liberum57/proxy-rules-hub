@@ -171,6 +171,7 @@ def parse_custom_yaml(path):
         "reject_domains": [],
     }
     current_key = None
+    seen_keys = set()
     with open(path, "r", encoding="utf-8") as f:
         for line_no, raw_line in enumerate(f, 1):
             line = raw_line.split("#", 1)[0].strip()
@@ -181,20 +182,24 @@ def parse_custom_yaml(path):
                 key = m_key.group(1)
                 if key not in cfg:
                     raise ValueError(f"Unknown key in custom.yaml:{line_no}: {key}")
-                current_key = key
+                if key in seen_keys:
+                    raise ValueError(f"Duplicate key in custom.yaml:{line_no}: {key}")
+                seen_keys.add(key)
+                current_key = None if m_key.group(2) else key
                 continue
-            if line.startswith("-") and current_key is not None:
-                val = line[1:].strip().strip('"').strip("'").lower()
+            if re.match(r"^-\s+", line) and current_key is not None:
+                val = line[1:].strip().lower()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
                 # Strip accidental leading ., +., *. so generated rules never break Mihomo/Shadowrocket
                 val = re.sub(r"^(\+\.|\*\.|\.)+", "", val)
-                if not val:
-                    continue
-                if not VALID_DOMAIN_RE.match(val):
-                    raise ValueError(f"Invalid domain in custom.yaml:{line_no}: {raw_line.rstrip()}")
+                if (len(val) > 253 or any(len(label) > 63 for label in val.split("."))
+                        or not VALID_DOMAIN_RE.fullmatch(val)):
+                    raise ValueError(f"Invalid domain in custom.yaml:{line_no}")
                 if val not in cfg[current_key]:
                     cfg[current_key].append(val)
                 continue
-            raise ValueError(f"Invalid line in custom.yaml:{line_no}: {raw_line.rstrip()}")
+            raise ValueError(f"Invalid line in custom.yaml:{line_no}")
     # Detect cross-list domain conflicts (e.g. same domain in both direct_domains and proxy_domains)
     lists = [
         ("direct_domains", set(cfg["direct_domains"])),

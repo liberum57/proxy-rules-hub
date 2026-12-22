@@ -1,6 +1,7 @@
 """Prepare authenticated Mihomo and validated Geo fixtures for CI."""
 import gzip
 import hashlib
+import http.client
 import os
 from pathlib import Path
 import time
@@ -14,6 +15,9 @@ from build import GEOX_URLS
 def download_core(url):
     with urllib.request.urlopen(url, timeout=75) as response:
         data = response.read(64 * 1024 * 1024 + 1)
+        length = response.headers.get("Content-Length") if response.headers else None
+        if length and int(length) != len(data):
+            raise http.client.IncompleteRead(b"")
     if hashlib.sha256(data).hexdigest() != os.environ["MIHOMO_SHA256"]:
         raise ValueError("Mihomo digest mismatch")
     return gzip.decompress(data)

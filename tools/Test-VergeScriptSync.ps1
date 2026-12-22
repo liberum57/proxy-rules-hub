@@ -1,5 +1,5 @@
 ﻿# Check the installed Verge script and the production core without changing settings.
-param([switch]$FilesOnly, [string]$ReferenceScript = "")
+param([switch]$FilesOnly, [string]$ReferenceScript = "", [switch]$Offline)
 
 $ErrorActionPreference = "Stop"
 $generated = Join-Path $PSScriptRoot "..\dist\clash-verge\Script.js"
@@ -76,7 +76,8 @@ $secret = [regex]::Match($runtime, '(?m)^secret:[ \t]*(.*)$').Groups[1].Value.Tr
 $encoding = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
-    $json = & node (Join-Path $PSScriptRoot "verge-runtime.cjs") $generated $runtimePath
+    $networkMode = if ($Offline) { "--offline" } else { "--online" }
+    $json = & node (Join-Path $PSScriptRoot "verge-runtime.cjs") $generated $runtimePath $vergeData $networkMode
     if ($LASTEXITCODE -ne 0) { throw "Runtime rule/DNS check failed. Click Reactivate Profile (重新激活订阅) in Clash Verge Rev, and check DNS overrides." }
     $expected = $json | ConvertFrom-Json
 } finally {
@@ -115,9 +116,15 @@ if ($expected.mode -eq "daily") {
     if ($selected -eq "REJECT") { Write-Warning "PROXY blocked. Choose your fixed node." }
     elseif ($proxies.$selected.type -in @("Fallback","URLTest")) { Write-Warning "Optional automatic group selected." }
     else { "PROXY is pinned to a manually selected node." }
-    foreach ($name in @("geoip.dat", "geosite.dat")) {
-        $db = Get-Item -LiteralPath (Join-Path $vergeData $name)
-        if (((Get-Date) - $db.LastWriteTime).TotalHours -gt 96) { Write-Warning "$name older than 96h. Check upstream." }
+    foreach ($name in @("geoip", "geosite")) {
+        switch ($expected.geo.$name) {
+            "recent" { }
+            "current" { "$name.dat older than 96h, content matches the configured CDN." }
+            "unchecked" { "$name.dat older than 96h, offline check only." }
+            "different" { Write-Warning "$name.dat older than 96h and differs from the configured CDN. Check Geo updates." }
+            "unverified" { Write-Warning "$name.dat older than 96h. CDN comparison unavailable." }
+            default { throw "Invalid or missing $name.dat status." }
+        }
     }
 }
 $activeRules = @((Read-CoreJson "/rules").rules)

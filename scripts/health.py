@@ -16,6 +16,8 @@ from build import GEOX_URLS, SHADOWROCKET_RULES_URLS, SHADOWROCKET_UPDATE_URL
 
 STATE_UNKNOWN_TOKEN = "__state_unknown__"
 TRANSIENT_API_CODES = {408, 429, 500, 502, 503, 504}
+PRIMARY_LIMIT = 4
+OFFLINE_LIMIT = 2
 
 
 def api(path, attempts=3):
@@ -53,13 +55,13 @@ def previous_warnings(job_name="upstream-health"):
             continue
         for job in api(root + "/actions/runs/" + str(run["id"]) + "/jobs")["jobs"]:
             if job["name"] == job_name and job.get("check_run_url"):
-                if job.get("conclusion") == "cancelled":
+                if job.get("conclusion") in {"cancelled", "skipped", "timed_out"}:
                     break
                 check_id = job["check_run_url"].rsplit("/", 1)[-1]
                 annotations = api(root + "/check-runs/" + check_id + "/annotations?per_page=100")
                 tokens = {token for a in annotations if a.get("title") == "Resource unavailable"
                           for token in a["message"].strip().split(",") if token}
-                if STATE_UNKNOWN_TOKEN in tokens:
+                if STATE_UNKNOWN_TOKEN in tokens or (not tokens and job.get("conclusion") == "failure"):
                     break
                 return tokens
     return set()
@@ -79,15 +81,36 @@ def parse_streak(previous, name):
     return False, best
 
 
+def network_state(previous, name):
+    """Track primary downtime across mirror changes, plus consecutive total outages."""
+    kind, resource = name.split("-", 1)
+    primary, offline = "cdn-" + resource, "offline-" + resource
+    primary_sent, primary_count = parse_streak(previous, primary)
+    offline_sent, offline_count = parse_streak(previous, offline)
+    # Older runs only recorded the active symptom. Reuse their last known count.
+    days = max(primary_count, offline_count) + 1
+    down = offline_count + 1 if kind == "offline" else 0
+    if offline_sent or down >= OFFLINE_LIMIT:
+        alert = None if offline_sent else f"{offline} ({down}/{OFFLINE_LIMIT})"
+        return ["ongoing-" + offline], alert, True
+    tokens = [offline] if down else []
+    if primary_sent or days >= PRIMARY_LIMIT:
+        alert = None if primary_sent else f"primary-{resource} ({days}/{PRIMARY_LIMIT})"
+        return tokens + ["ongoing-" + primary], alert, True
+    tokens.append(primary if days == 1 else f"{primary}#{days}")
+    return tokens, None, False
+
+
 def report(summary, failed, degraded, job_name="upstream-health", notes=(), thresholds=None):
     # State lives in the previous scheduled run, not a second notification channel.
     thresholds = thresholds or {}
     previous = set()
     history_unavailable = False
-    if degraded:
+    manual = os.getenv("GITHUB_EVENT_NAME") != "schedule"
+    if degraded and not manual:
         try:
             previous = previous_warnings(job_name)
-        except (OSError, ValueError, KeyError, http.client.HTTPException):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
             history_unavailable = True
             print(f"::warning title=Resource unavailable::{STATE_UNKNOWN_TOKEN}")
             print("::warning::No previous check available after retries; deferring non-critical escalation.")
@@ -98,9 +121,20 @@ def report(summary, failed, degraded, job_name="upstream-health", notes=(), thre
         if limit <= 0:
             notes = [*notes, f"Optional test dependency unavailable: {name}"]
             continue
+        if manual:
+            triggered.append(name)
+            continue
         if history_unavailable:
             if limit == 1:
                 triggered.append(name)
+            continue
+        if name.startswith(("cdn-", "offline-")):
+            state, alert, notified = network_state(previous, name)
+            tokens.extend(state)
+            if alert:
+                triggered.append(alert)
+            elif notified:
+                ongoing_names.append(name)
             continue
         ongoing, prev_count = parse_streak(previous, name)
         count = prev_count + 1
@@ -202,19 +236,22 @@ def run():
                 else:
                     record_error(name, exc)
         # Recheck the actual client URL after the other downloads finish.
-        for name, url, mirror_ok in retry:
+        # Reuse the bounded pool. Serial retries during a widespread outage
+        # could exhaust the workflow timeout before alert state was written.
+        rechecks = {pool.submit(probe, (name, url), primary_only=True): (name, url, mirror_ok)
+                    for name, url, mirror_ok in retry}
+        for job in concurrent.futures.as_completed(rechecks):
+            name, url, mirror_ok = rechecks[job]
             try:
-                entries, _ = probe((name, url), primary_only=True)
+                entries, _ = job.result()
                 if entries:
                     public[url] = entries
             except TimeoutError:
                 if name in {"mmdb", "asn"}:
                     notes.append(f"Optional Geo database unavailable: {name}")
                 else:
-                    # Escalation from a CDN incident to a total outage gets its own streak.
                     key = ("cdn-" if mirror_ok else "offline-") + name
                     degraded.add(key)
-                    thresholds[key] = 4 if mirror_ok else 2
             except Exception as exc:
                 record_error(name, exc)
     for repo in sorted(repos):
@@ -223,7 +260,7 @@ def run():
             age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(info["pushed_at"].replace("Z", "+00:00"))
             if info["archived"] or age.days > 180:
                 notes.append("Archived or stale upstream: " + repo)
-        except (OSError, KeyError, ValueError, http.client.HTTPException):
+        except (OSError, KeyError, ValueError, TypeError, AttributeError, http.client.HTTPException):
             notes.append("Could not check upstream metadata: " + repo)
     if len(public) == len(SHADOWROCKET_RULES_URLS):
         for warning in audit_sizes(public, SHADOWROCKET_RULES_URLS):

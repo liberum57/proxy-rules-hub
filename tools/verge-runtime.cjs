@@ -1,7 +1,9 @@
 // Compare the blocks written by Verge's YAML serializer. Unknown shapes fail
 // verification. Never print runtime YAML: it also contains node credentials.
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
+const {createHash} = require("node:crypto");
 
 function block(yaml, name) {
   const matches = [...yaml.matchAll(new RegExp("^" + name + ":[ \\t]*$", "gm"))];
@@ -45,19 +47,23 @@ function expectedLines(value) {
 }
 
 function checkRuntime(script, yaml) {
+  yaml = yaml.replace(/\r\n/g, "\n");
   const ctx = vm.createContext({});
   vm.runInContext(script, ctx, {timeout: 2000});
   const allowed = new Set(("mode mixed-port port socks-port allow-lan log-level ipv6 external-controller " +
     "secret unified-delay dns external-controller-cors external-controller-pipe geo-auto-update " +
     "geo-update-interval geodata-mode geox-url profile sniffer tun proxies proxy-providers proxy-groups rules").split(" "));
-  for (const line of yaml.replace(/\r\n/g, "\n").split("\n")) {
+  const fields = new Map();
+  for (const line of yaml.split("\n")) {
     if (!line || /^[\s#-]/.test(line)) continue;
     const key = /^([a-z0-9-]+):/.exec(line);
     if (!key || !allowed.has(key[1])) throw new Error("Unexpected runtime configuration field");
+    if (fields.has(key[1])) throw new Error("Duplicate runtime field: " + key[1]);
+    fields.set(key[1], line.slice(key[0].length).trim());
     if (key[1] === "proxy-providers" && !/^proxy-providers: *\{\} *$/.test(line))
       throw new Error("Unexpected provider configuration");
   }
-  const lines = block(yaml.replace(/\r\n/g, "\n"), "rules");
+  const lines = block(yaml, "rules");
   const rules = lines.map(l => {
     if (!/^\s*- /.test(l)) throw new Error("Unsupported Verge rule list");
     return scalar(l.replace(/^\s*- /, ""));
@@ -71,7 +77,7 @@ function checkRuntime(script, yaml) {
     ctx.__verge_config__ = fixture;
     const expected = vm.runInContext('main(__verge_config__, "verification")', ctx, {timeout: 2000});
     if (JSON.stringify(expected.rules) !== JSON.stringify(rules)) continue;
-    const actual = dnsFields(block(yaml.replace(/\r\n/g, "\n"), "dns"));
+    const actual = dnsFields(block(yaml, "dns"));
     for (const [key, value] of Object.entries(expected.dns)) {
       // serde_yaml uses an explicit key for long domain suffixes.
       const normalized = (actual.get(key) || []).flatMap(l => {
@@ -87,18 +93,71 @@ function checkRuntime(script, yaml) {
       actual.delete(key);
     }
     if (actual.size) throw new Error("Unexpected DNS override: " + actual.keys().next().value);
-    return {mode, rules};
+    for (const key of ["geodata-mode", "geo-auto-update", "geo-update-interval"]) {
+      if (fields.get(key) !== String(expected[key])) throw new Error("Runtime differs at " + key);
+    }
+    const urls = dnsFields(block(yaml, "geox-url"));
+    for (const [key, url] of Object.entries(expected["geox-url"])) {
+      const values = urls.get(key);
+      if (values?.length !== 1 || values[0] !== url) throw new Error("Runtime Geo URL differs at " + key);
+      urls.delete(key);
+    }
+    if (urls.size) throw new Error("Unexpected Geo URL");
+    return {mode, rules, sources: expected["geox-url"]};
   }
   throw new Error("Runtime rules match neither the daily nor the empty-subscription policy");
 }
 
-module.exports = {checkRuntime};
-if (require.main === module) {
+// Only compare stale databases against the verified script's public URLs.
+// Never send local bytes, follow redirects, write files or block activation on network failure.
+async function checkGeo(file, url, offline, request = globalThis.fetch) {
+  let stat;
   try {
-    const [script, runtime] = process.argv.slice(2).map(p => fs.readFileSync(p, "utf8"));
-    process.stdout.write(JSON.stringify(checkRuntime(script, runtime)));
-  } catch (error) {
+    stat = fs.statSync(file);
+  } catch {
+    return "missing";
+  }
+  const limit = 64 * 1024 * 1024;
+  if (!stat.isFile() || !stat.size || stat.size > limit) return "invalid";
+  if (Date.now() - stat.mtimeMs <= 96 * 3600000) return "recent";
+  if (offline) return "unchecked";
+  try {
+    const response = await request(url, {redirect: "error", signal: AbortSignal.timeout(15000)});
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      return "unverified";
+    }
+    const hash = createHash("sha256");
+    let size = 0;
+    for await (const chunk of response.body) {
+      if (!chunk.length) continue;
+      if (!size && chunk[0] !== 0x0a) return "unverified"; // DAT starts with a length-delimited entry.
+      size += chunk.length;
+      if (size > limit) return "unverified";
+      hash.update(chunk);
+    }
+    if (size < 1024) return "unverified";
+    const local = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    return local === hash.digest("hex") ? "current" : "different";
+  } catch {
+    return "unverified";
+  }
+}
+
+async function main(scriptFile, runtimeFile, directory, option) {
+  const result = checkRuntime(fs.readFileSync(scriptFile, "utf8"), fs.readFileSync(runtimeFile, "utf8"));
+  if (directory && result.mode === "daily") {
+    result.geo = Object.fromEntries(await Promise.all(["geoip", "geosite"].map(async name => [
+      name, await checkGeo(path.join(directory, name + ".dat"), result.sources[name], option === "--offline"),
+    ])));
+  }
+  process.stdout.write(JSON.stringify(result));
+}
+
+module.exports = {checkRuntime, checkGeo};
+if (require.main === module) {
+  main(...process.argv.slice(2)).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
-  }
+  });
 }

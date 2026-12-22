@@ -29,6 +29,7 @@ class ReleaseTests(TestCase):
         with self.assertRaises(ValueError):
             health.listed(body + "\nMATCH,DIRECT", "private")
 
+    @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule")
     @mock.patch("health.api", return_value={"archived": False, "pushed_at": "2099-01-01T00:00:00Z"})
     @mock.patch("health.audit_profiles", return_value=[])
     @mock.patch("health.audit_sizes", return_value=[])
@@ -72,7 +73,7 @@ class ReleaseTests(TestCase):
         with mock.patch("health.probe", side_effect=fake_all_dead):
             for previous, status, label in [(set(), 0, "offline-geoip"),
                                             ({"ongoing-cdn-geoip"}, 0, "offline-geoip"),
-                                            ({"cdn-geoip#3"}, 0, "offline-geoip"), ({"offline-geoip"}, 1, "ongoing-offline-geoip"),
+                                            ({"cdn-geoip#3"}, 1, "offline-geoip"), ({"offline-geoip"}, 1, "ongoing-offline-geoip"),
                                             ({"ongoing-offline-geoip"}, 0, "ongoing-offline-geoip")]:
                 out = io.StringIO()
                 with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), \
@@ -81,7 +82,39 @@ class ReleaseTests(TestCase):
                     self.assertEqual(health.run(), status)
                 self.assertIn("::warning title=Resource unavailable::" + label, out.getvalue())
 
+    @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="", GITHUB_EVENT_NAME="schedule")
+    def test_mixed_outages_recovery_and_escalation(self):
+        def replay(incidents):
+            previous, alerts = set(), []
+            for i, names in enumerate(incidents, 1):
+                out = io.StringIO()
+                with mock.patch("health.previous_warnings", return_value=previous), contextlib.redirect_stdout(out):
+                    if health.report("audit", [], set(names)):
+                        alerts.append(i)
+                previous = {t for line in out.getvalue().splitlines()
+                            if line.startswith("::warning title=Resource unavailable::")
+                            for t in line.split("::")[-1].split(",")}
+            return alerts
+
+        cdn, down = ["cdn-ai"], ["offline-ai"]
+        for pattern in ([cdn, down], [down, cdn]):
+            self.assertEqual(replay(pattern * 7), [4])
+        self.assertEqual(replay([cdn] * 5 + [down, down, cdn, down, down]), [4, 7])
+        self.assertEqual(replay([down, down] + [cdn] * 5 + [[], down, down]), [2, 10])
+        self.assertEqual(replay([cdn, ["cdn-private"]] * 6), [])
+        self.assertEqual(replay([cdn + ["offline-private"]] * 8), [2, 4])
+
     @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="")
+    def test_manual_audit_reports_unavailable_resources_immediately(self):
+        for event in ("workflow_dispatch", ""):
+            with mock.patch.dict(os.environ, GITHUB_EVENT_NAME=event), \
+                    mock.patch("health.previous_warnings") as history, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(health.report("audit", [], {"offline-ai"}), 1)
+                self.assertEqual(health.report("audit", [], {"cdn-private"}), 1)
+                self.assertEqual(health.report("audit", [], set()), 0)
+                history.assert_not_called()
+
+    @mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY="", GITHUB_EVENT_NAME="schedule")
     def test_only_actionable_failures_trigger_notifications(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(health.report("audit", [], set(), notes=["size changed", "metadata timeout"]), 0)
@@ -103,8 +136,13 @@ class ReleaseTests(TestCase):
     def test_previous_annotations_use_check_url_and_correct_job(self, api):
         api.side_effect = [{"workflow_runs": [{"id": 10, "conclusion": "in_progress"},
                                               {"id": 9, "conclusion": "cancelled"},
+                                              {"id": 82, "conclusion": "timed_out"},
+                                              {"id": 81, "conclusion": "failure"},
                                               {"id": 8, "conclusion": "success"},
                                               {"id": 7, "conclusion": "success"}]},
+                           {"jobs": [{"name": "daily-build", "conclusion": "timed_out", "check_run_url": "checks/126"}]},
+                           {"jobs": [{"name": "daily-build", "conclusion": "failure", "check_run_url": "checks/125"}]},
+                           [{"title": "", "message": "setup failed"}],
                            {"jobs": [{"name": "daily-build",
                                       "check_run_url": "https://api.github.com/check-runs/124"}]},
                            [{"title": "Resource unavailable", "message": health.STATE_UNKNOWN_TOKEN}],
@@ -138,7 +176,7 @@ class ReleaseTests(TestCase):
         with mock.patch("ci_assets._probe_binary_once", side_effect=[
                 TimeoutError(), TimeoutError(), missing, b"ok"]):
             self.assertEqual(ci_assets.download("geoip"), b"ok")
-        success = mock.MagicMock(status=200)
+        success = mock.MagicMock(status=200, headers={})
         success.__enter__.return_value = success
         success.read.return_value = b"example.invalid"
         with mock.patch("audit.urllib.request.urlopen", side_effect=[TimeoutError(), missing, success]):
@@ -159,8 +197,13 @@ class ReleaseTests(TestCase):
         self.assertEqual(get.call_count, 4)
         with mock.patch("ci_assets.urllib.request.urlopen") as request, \
                 mock.patch.dict(os.environ, MIHOMO_SHA256="0" * 64):
-            request.return_value.__enter__.return_value.read.return_value = b"corrupt"
+            resp = request.return_value.__enter__.return_value
+            resp.headers = {}
+            resp.read.return_value = b"corrupt"
             with self.assertRaisesRegex(ValueError, "digest"):
+                ci_assets.download_core("https://example.invalid/test.gz")
+            resp.headers = {"Content-Length": "4096"}
+            with self.assertRaises(ci_assets.http.client.IncompleteRead):
                 ci_assets.download_core("https://example.invalid/test.gz")
 
     @mock.patch("ci_assets.time.sleep")
