@@ -14,13 +14,11 @@ import time
 import unittest
 
 from test_privacy import BLOCKED, HOST, NODE, ROOT, generate
-import audit
 import build
 
 CORE = os.environ.get("MIHOMO_BIN") or shutil.which("mihomo")
 DATA = Path(os.environ.get("MIHOMO_DATA", Path(os.environ.get("APPDATA", "")) /
                            "io.github.clash-verge-rev.clash-verge-rev"))
-CORE_SERVICES, EXTRA_SERVICES = audit.load_services()
 if not CORE and os.name == "nt":
     installed = Path("D:/Apps/Clash Verge/verge-mihomo.exe")
     if installed.is_file():
@@ -32,10 +30,12 @@ FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def service_cases():
-    for extra, services in ((False, CORE_SERVICES), (True, EXTRA_SERVICES)):
-        for category, hosts in services.items():
-            for host in hosts:
-                yield host, category == "domestic", extra
+    services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
+    direct = build.parse_custom_yaml(build.CUSTOM_YAML)["direct_domains"]
+    services["domestic"].extend(host for host in direct if host not in services["domestic"])
+    for category, hosts in services.items():
+        for host in hosts:
+            yield host, category == "domestic"
 
 
 def bind(udp=False):
@@ -227,33 +227,15 @@ class RealCoreTests(unittest.TestCase):
                         self.send_socks_udp(conn, sender, dst, b"local-dns-port-test")
                         self.wait_for_route(log_path, b"[UDP]", marker, b"using REJECT")
 
-    @contextmanager
-    def service_case(self, extra, **case):
-        # New probes are strict locally and on push/manual runs. Daily jobs keep
-        # the existing alert surface. Do not publish raw core logs in summaries.
-        with self.subTest(**case):
-            try:
-                yield
-            except (AssertionError, OSError):
-                if not extra or os.getenv("GITHUB_EVENT_NAME") != "schedule":
-                    raise
-                message = "Extended Mihomo check failed: " + ", ".join(f"{k}={v}" for k, v in case.items())
-                print("::warning::" + message)
-                if os.getenv("GITHUB_STEP_SUMMARY"):
-                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
-                        print("- " + message, file=out)
-
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_public_geodata_routes_and_custom_private_exception(self):
         cfg = build.parse_custom_yaml(build.CUSTOM_YAML)
         cfg["reject_domains"].append("router.lan")
-        # The Steam exception was already a required TCP probe before expansion.
-        cases = [(host, "DOMESTIC" if domestic else "OVERSEAS", extra and host != "steamusercontent.com")
-                 for host, domestic, extra in service_cases()]
+        cases = [(host, "DOMESTIC" if domestic else "OVERSEAS") for host, domestic in service_cases()]
         meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))
         marker_host = meta["active_marker"].split(",")[1]
-        cases.extend([("router.lan", "REJECT", False), ("printer.lan", "DOMESTIC", False),
-                      (marker_host, "REJECT", False), ("unlisted-host.route-audit-sample.com", "OVERSEAS", False)])
+        cases.extend([("router.lan", "REJECT"), ("printer.lan", "DOMESTIC"),
+                      (marker_host, "REJECT"), ("unlisted-host.route-audit-sample.com", "OVERSEAS")])
         # Every label terminates in REJECT. Observe the full decision with the
         # actual Geo databases, without sending application traffic outside.
         labels = {"PROXY": "OVERSEAS", "DIRECT": "DOMESTIC"}
@@ -263,8 +245,8 @@ class RealCoreTests(unittest.TestCase):
             for name in ("geosite.dat", "geoip.dat"):
                 shutil.copyfile(DATA / name, Path(td) / name)
             with self.run_loopback_core(td, rules=rules, **{"geodata-mode": True, "proxy-groups": groups}) as (port, log):
-                for domain, target, extra in cases:
-                    with self.service_case(extra, tcp=domain, expected=target), self.open_socks(port) as conn:
+                for domain, target in cases:
+                    with self.subTest(tcp=domain, expected=target), self.open_socks(port) as conn:
                         name = domain.encode()
                         self.send_socks_connect(conn, bytes([3, len(name)]) + name, 443)
                         conn.sendall(b"test")
@@ -289,14 +271,14 @@ class RealCoreTests(unittest.TestCase):
                         address = bytes([1]) + socket.inet_aton(host)
                     else:
                         address = bytes([3, len(host)]) + host.encode()
-                    with self.service_case(True, udp=host, dst=dst, expected=target), \
+                    with self.subTest(udp=host, dst=dst, expected=target), \
                             self.open_socks(port) as conn, bind(True) as sender:
                         self.send_socks_udp(conn, sender, dst, b"local-udp-test", address)
                         self.wait_for_route(log, b"[UDP]", host.encode(), f":{dst} ".encode(),
                                             b"using " + target.encode())
 
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
-    def test_daily_service_dns_uses_expected_upstream(self):
+    def test_service_dns_uses_expected_upstream(self):
         for verge in (False, True):
             with self.subTest(verge=verge):
                 self.check_service_dns(verge)
@@ -318,11 +300,11 @@ class RealCoreTests(unittest.TestCase):
             dns.update({"listen": f"{addr[0]}:{addr[1]}", "default-nameserver": ["127.0.0.1"]})
             with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
                 # Captive portal checks intentionally use the system resolver.
-                cases = [(host, 1 if host in build.CAPTIVE_DOMAINS else 0 if domestic else 3, extra)
-                         for host, domestic, extra in service_cases()]
-                cases.append(("unlisted-host.route-audit-sample.com", 3, False))
-                for index, (domain, code, extra) in enumerate(cases, 1):
-                    with self.service_case(extra, dns=domain, verge=verge, expected=code):
+                cases = [(host, 1 if host in build.CAPTIVE_DOMAINS else 0 if domestic else 3)
+                         for host, domestic in service_cases()]
+                cases.append(("unlisted-host.route-audit-sample.com", 3))
+                for index, (domain, code) in enumerate(cases, 1):
+                    with self.subTest(dns=domain, verge=verge, expected=code):
                         name = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
                         client.sendto(struct.pack("!6H", index, 256, 1, 0, 0, 0) + name + b"\0\0\x10\0\x01", addr)
                         reply = client.recv(2048)

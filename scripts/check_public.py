@@ -30,7 +30,7 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def scan(staged=False, base=None, head_only=False):
+def scan(staged=False, base=None):
     errors = set()
     seen = set()
     if staged:
@@ -38,8 +38,6 @@ def scan(staged=False, base=None, head_only=False):
         for role in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
             if not NOREPLY.fullmatch(git("var", role).decode().split("<")[-1].split(">")[0]):
                 errors.add("Set the GitHub noreply commit identity")
-    elif head_only:
-        refs = ["HEAD"]
     else:
         target = "HEAD"
         if base and re.fullmatch(r"[a-f0-9]{40}", base) and base != "0" * 40:
@@ -80,7 +78,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--staged", action="store_true")
     parser.add_argument("--base")
-    parser.add_argument("--head-only", action="store_true")
     matches = scan(**vars(parser.parse_args()))
     if matches:
         print("\n".join(sorted(matches)), file=sys.stderr)

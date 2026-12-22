@@ -6,145 +6,18 @@ Runs with Python stdlib unittest (zero extra dependencies, zero network calls).
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
-from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import audit  # noqa: E402
 import build as builder  # noqa: E402
-
-
-class BinaryAndTextHealthTests(unittest.TestCase):
-    url = "https://cdn.example.test/file.dat"
-    jsd_url = "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
-    jsd_txt_url = "https://cdn.jsdelivr.net/gh/Loyalsoldier/surge-rules@release/direct.txt"
-
-    @staticmethod
-    def response(status, length=None, sample=b"GEODATA" + bytes(249)):
-        response = mock.MagicMock(status=status, headers={"Content-Length": length})
-        response.__enter__.return_value = response
-        response.read.return_value = sample
-        return response
-
-    @staticmethod
-    def http_error(url, code, msg="Error"):
-        return HTTPError(url, code, msg, {}, None)
-
-    @mock.patch("audit.time.sleep")
-    @mock.patch("audit.urllib.request.urlopen")
-    def test_partial_text_download_retries_and_bounds_total_outage(self, get, sleep):
-        good = b"example.invalid\n"
-        get.side_effect = [self.response(200, "4096", good), self.response(200, str(len(good)), good)]
-        self.assertEqual(audit.fetch_text(self.jsd_txt_url), (good.decode(), None))
-        get.reset_mock()
-        get.side_effect = TimeoutError()
-        with self.assertRaises(TimeoutError):
-            audit.fetch_text(self.jsd_txt_url)
-        self.assertEqual(get.call_count, 5)
-
-    @mock.patch("audit.time.sleep")
-    @mock.patch("audit.urllib.request.urlopen")
-    def test_cdn_fallback_is_bounded(self, get, sleep):
-        valid = b"\x0a\x68\x0a\x02CN" + bytes(100)
-        get.return_value = self.response(200, sample=valid * 10)
-        self.assertIsNone(audit.check_binary(self.url))
-        self.assertEqual(get.call_count, 1)
-        self.assertEqual(get.call_args.args[0].get_method(), "GET")
-        get.return_value.read.assert_called_once()
-        with self.assertRaises(ValueError):
-            audit.validate_geo(self.url, valid * 10 + b"\x0a\x7f")
-        with self.assertRaises(ValueError):
-            audit.validate_geo("sample.mmdb", bytes(4096))
-
-    @mock.patch("audit.time.sleep")
-    @mock.patch("audit.urllib.request.urlopen")
-    def test_persistent_failures_and_invalid_assets_still_fail(self, get, sleep):
-        for bad in (b"SHORT", bytes(2048)):
-            get.reset_mock()
-            get.return_value = self.response(200, str(len(bad)), bad)
-            with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
-                audit.check_binary(self.jsd_url)
-            self.assertEqual(get.call_count, 1)
-        # HTML returned by ALL sources must still fail hard (not masked as healthy).
-        get.reset_mock()
-        html_bad = b"<html>" + bytes(2048)
-        get.return_value = self.response(200, str(len(html_bad)), html_bad)
-        with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
-            audit.check_binary(self.jsd_url)
-        self.assertEqual(get.call_count, 3)
-        get.side_effect = TimeoutError()
-        with self.assertRaises(TimeoutError):
-            audit.check_binary(self.jsd_url)
-        import ssl
-        self.assertFalse(audit.is_transient_error(ssl.SSLCertVerificationError()))
-
-    @mock.patch("audit.time.sleep")
-    @mock.patch("audit.urllib.request.urlopen")
-    def test_html_200_waf_page_cross_checks_mirror_on_binary_and_text(self, get, sleep):
-        valid = (b"\x0a\x68\x0a\x02CN" + bytes(100)) * 10
-        html_page = b"<!DOCTYPE html><html><title>Challenge</title></html>" + bytes(2048)
-        get.side_effect = [self.response(200, sample=html_page), self.response(200, sample=valid)]
-        warn = audit.check_binary(self.jsd_url)
-        self.assertIn("fastly.jsdelivr.net", warn)
-        # Primary-only recheck treats persistent HTML interstitial as transient TimeoutError (4d tolerance).
-        get.reset_mock()
-        get.side_effect = [self.response(200, sample=html_page)]
-        with self.assertRaises(TimeoutError):
-            audit.check_binary(self.jsd_url, allow_fallback=False)
-
-        get.reset_mock()
-        get.side_effect = [self.response(200, sample=html_page), self.response(200, sample=b"example.com\n")]
-        body, txt_warn = audit.fetch_text(self.jsd_txt_url)
-        self.assertEqual(body, "example.com\n")
-        self.assertIn("fastly.jsdelivr.net", txt_warn)
-        get.reset_mock()
-        get.side_effect = [self.response(200, sample=html_page)]
-        with self.assertRaises(TimeoutError):
-            audit.fetch_text(self.jsd_txt_url, attempts=1, allow_fallback=False)
-        # HTML returned by every mirror still fails hard.
-        get.reset_mock()
-        get.side_effect = None
-        get.return_value = self.response(200, sample=html_page)
-        with self.assertRaisesRegex(RuntimeError, "Failed"):
-            audit.fetch_text(self.jsd_txt_url, attempts=1)
-
-    @mock.patch("audit.time.sleep")
-    @mock.patch("audit.urllib.request.urlopen")
-    def test_transient_jsdelivr_403_cross_checks_mirror_while_404_hard_fails(self, get, sleep):
-        err403 = self.http_error(self.jsd_url, 403, "Forbidden")
-        valid = (b"\x0a\x68\x0a\x02CN" + bytes(100)) * 10
-        get.side_effect = [err403] * 3 + [self.response(200, sample=valid)]
-        warn = audit.check_binary(self.jsd_url)
-        self.assertIn("fastly.jsdelivr.net", warn)
-
-        # HTTP 404 means the upstream file is gone and must fail immediately without mirror masking.
-        get.reset_mock()
-        get.side_effect = [self.http_error(self.jsd_url, 404, "Not Found")]
-        with self.assertRaisesRegex(RuntimeError, "Binary check failed"):
-            audit.check_binary(self.jsd_url)
-        self.assertEqual(get.call_count, 1)
-
-        # Same anti-flake behavior for text lists
-        get.reset_mock()
-        txt403 = self.http_error(self.jsd_txt_url, 403, "Forbidden")
-        get.side_effect = [txt403, txt403, txt403, self.response(200, sample=b"example.com\n")]
-        body, txt_warn = audit.fetch_text(self.jsd_txt_url)
-        self.assertEqual(body, "example.com\n")
-        self.assertIn("fastly.jsdelivr.net", txt_warn)
-
-        get.reset_mock()
-        get.side_effect = [self.http_error(self.jsd_txt_url, 404, "Not Found")]
-        with self.assertRaisesRegex(RuntimeError, "Failed"):
-            audit.fetch_text(self.jsd_txt_url)
-        self.assertEqual(get.call_count, 1)
 
 
 class CustomYamlParserTests(unittest.TestCase):
@@ -223,21 +96,10 @@ class CustomYamlParserTests(unittest.TestCase):
 
 
 class GeneratedDistRegressionTests(unittest.TestCase):
-    def test_direct_probes_follow_custom_rules_without_duplicates(self):
-        core, extra = audit.load_services()
-        hosts = core["domestic"] + extra["domestic"]
-        self.assertTrue(set(self.cfg["direct_domains"]).issubset(hosts))
-        with mock.patch.object(builder, "parse_custom_yaml", return_value={
-                "direct_domains": [core["domestic"][0], extra["domestic"][0], "new.example"]}):
-            core, extra = audit.load_services()
-        hosts = core["domestic"] + extra["domestic"]
-        self.assertIn("new.example", extra["domestic"])
-        self.assertEqual(len(hosts), len(set(hosts)))
-
-    def test_all_ai_pins_have_cross_client_route_and_dns_probes(self):
-        services, extra = audit.load_services()
-        self.assertEqual(set(services), set(extra))
-        hosts = [host for group in services for host in services[group] + extra[group]]
+    def test_domain_samples_cover_ai_pins(self):
+        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
+        self.assertEqual(set(services), {"domestic", "overseas", "ai"})
+        hosts = [host for group in services.values() for host in group]
         self.assertTrue(all(builder.VALID_DOMAIN_RE.fullmatch(host) for host in hosts))
         self.assertGreaterEqual(len(hosts), 150)
         self.assertEqual(len(hosts), len(set(hosts)))
@@ -319,35 +181,11 @@ class GeneratedDistRegressionTests(unittest.TestCase):
     def test_shadowrocket_update_url_is_not_a_rule_set(self) -> None:
         profile = self._read("shadowrocket/rules.conf")
         self.assertIn("update-url = " + builder.SHADOWROCKET_UPDATE_URL, profile)
-        domains, rules = audit.shadowrocket_list_urls(profile)
-        self.assertEqual((len(domains), len(rules)), (2, 6))
-        self.assertEqual(domains | rules, set(builder.SHADOWROCKET_RULES_URLS.values()))
-        self.assertNotIn(builder.SHADOWROCKET_UPDATE_URL, domains | rules)
-        with self.assertRaises(ValueError):
-            audit.shadowrocket_list_urls("[Rule]\nRULE-SET,,DIRECT")
-
-    def test_upstream_safety_and_first_match(self) -> None:
-        sources = builder.SHADOWROCKET_RULES_URLS
-        self.assertEqual(set(audit.BASELINES), set(sources))
-        data = {sources[k]: range(v) for k, v in audit.BASELINES.items()}
-        self.assertEqual(audit.audit_sizes(data, sources), [])
-        data[sources["direct_domain_set"]] = range(200)
-        data[sources["proxy_domain_set"]] = range(90000)
-        self.assertEqual(len(audit.audit_sizes(data, sources)), 2)
-
-        tables = {"https://example.test/domains": audit.Domains([".example.com", "exact.test"])}
-        decide = audit.decisions(
-            "DOMAIN-SUFFIX,login.example.com,PROXY\n"
-            "DOMAIN-SET,https://example.test/domains,DIRECT\n"
-            "FINAL,PROXY\n",
-            tables,
-        )
-        self.assertEqual(decide("login.example.com"), "PROXY")
-        self.assertEqual(decide("api.example.com"), "DIRECT")
-        self.assertEqual(decide("example.com"), "DIRECT")
-        self.assertEqual(decide("sub.exact.test"), "PROXY")
-        self.assertEqual(decide("exact.test"), "DIRECT")
-        self.assertEqual(decide("notexample.com"), "PROXY")
+        rules = profile.split("[Rule]\n", 1)[1].split("[Host]", 1)[0].splitlines()
+        urls = [line.split(",")[1] for line in rules if line.startswith(("DOMAIN-SET,", "RULE-SET,"))]
+        self.assertCountEqual(urls, builder.SHADOWROCKET_RULES_URLS.values())
+        self.assertNotIn(builder.SHADOWROCKET_UPDATE_URL, urls)
+        self.assertEqual(sum(line.startswith("DOMAIN-SET,") for line in rules), 2)
 
     def test_shared_overseas_pins(self) -> None:
         js = self._read("clash-verge/Script.js")
@@ -423,34 +261,22 @@ class GeneratedDistRegressionTests(unittest.TestCase):
             self.assertLess(pos, ipv6_reject_idx)
         self.assertGreater(ipv6_reject_idx, geoip_idx)
 
-    def test_ci_workflow_is_slimmed_and_mirror_agnostic(self) -> None:
-        wf = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
-        self.assertNotIn(r"cdn\.jsdelivr\.net/gh/", wf, "CI repo regex must not hardcode cdn.jsdelivr.net")
-        self.assertIn(r"/gh/([^/]+/[^/@]+)@", (ROOT / "scripts/health.py").read_text("utf8"))
-        self.assertIn("dist/clash-verge/Script.js", wf)
-        self.assertIn("guard-tests:\n    if: github.event_name != 'schedule'\n    runs-on: windows-latest\n    timeout-minutes:", wf)
-        self.assertIn("build:", wf)
-        build_job = wf.split("  build:\n", 1)[1].split("  upstream-health:\n", 1)[0]
-        self.assertNotIn("github.event_name != 'schedule'", build_job)
-        self.assertIn("--head-only", build_job)
-        self.assertIn("push:\n    branches:\n      - main", wf)
-        self.assertNotIn("verify-*", wf)
-        self.assertIn("scripts/health.py", wf)
-        self.assertIn("scripts/ci_assets.py", wf)
-        self.assertNotIn("issues: write", wf)
-        self.assertNotIn("contents: write", wf)
-        self.assertNotIn("refs/heads/stable", wf)
+    def test_read_only_ci_on_changes(self):
+        workflows = ROOT / ".github/workflows"
+        self.assertEqual([p.name for p in workflows.glob("*.y*ml")], ["build.yml"])
+        wf = (workflows / "build.yml").read_text("utf8")
+        events = wf.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"^  (\w+):", events, re.M), ["push", "pull_request"])
+        self.assertIn("push:\n    branches:\n      - main", events)
+        self.assertNotIn(": write", wf)
+        for required in ("  guard-tests:", "  build:", "scripts/check_public.py --base",
+                         "scripts/ci_assets.py", "unittest discover", "dist/shadowrocket/rules.conf"):
+            self.assertIn(required, wf)
         self.assertIn("/main/", builder.SHADOWROCKET_UPDATE_URL)
-        self.assertIn("dist/shadowrocket/rules.conf", wf)
-        self.assertIn("Secret & personal email leak safety check", wf)
-        self.assertIn('cron: "17 2 * * *"', wf)
         for tool in ("Sync-VergeScript.ps1", "Test-VergeScriptSync.ps1"):
             content = (ROOT / "tools" / tool).read_text("utf8")
             self.assertIn("origin/main", content)
             self.assertNotIn("origin/stable", content)
-        # Removed unused ecosystems from CI
-        for removed in ("sing-box", "Xray-core", "override.yaml", "surge/rules-snippet.conf", "loon/rules-snippet.conf"):
-            self.assertNotIn(removed, wf, f"Unused target {removed} still referenced in build.yml")
 
 
 if __name__ == "__main__":

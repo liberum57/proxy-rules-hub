@@ -1,4 +1,4 @@
-name: Build & Audit Proxy Rules
+name: Test Proxy Rules
 
 on:
   push:
@@ -7,10 +7,6 @@ on:
   pull_request:
     branches:
       - main
-  schedule:
-    # Daily at 10:17 Singapore time. Clients refresh Geo/rule-sets independently.
-    - cron: "17 2 * * *"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -21,11 +17,8 @@ concurrency:
 
 jobs:
   guard-tests:
-    if: github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -38,13 +31,8 @@ jobs:
         run: ./tests/test_verge_release.ps1
 
   build:
-    name: ${{ github.event_name == 'schedule' && 'daily-build' || 'build' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
-      checks: read
-      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,13 +48,7 @@ jobs:
       - name: Secret & personal email leak safety check
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            python3 scripts/check_public.py --head-only
-          else
-            python3 scripts/check_public.py --base "$BASE"
-          fi
+        run: python3 scripts/check_public.py --base "$BASE"
 
       - name: Build client configs (zero warnings)
         run: python3 -W error scripts/build.py
@@ -80,46 +62,14 @@ jobs:
           sha256sum dist/clash-verge/Script.js dist/shadowrocket/rules.conf dist/VERSION.md > "$RUNNER_TEMP/manifest"
 
       - name: Prepare Mihomo and Geo data
-        id: assets
         env:
           MIHOMO_VERSION: v1.19.35
           MIHOMO_SHA256: 9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb
         run: python3 -W error scripts/ci_assets.py
 
-      - name: Report unavailable test dependencies on scheduled runs
-        if: steps.assets.outputs.unavailable && github.event_name == 'schedule'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          UNAVAILABLE: ${{ steps.assets.outputs.unavailable }}
-        run: python3 scripts/health.py --unavailable
-
       - name: Validate JS syntax & Anti-Leak P0 Regression Suite
-        if: "!cancelled() && steps.assets.outcome == 'success'"
         run: |
           node --check dist/clash-verge/Script.js
           python3 -m unittest discover -s tests -v
 
           sha256sum --check "$RUNNER_TEMP/manifest"
-
-  upstream-health:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      - name: Generate files to audit
-        run: python3 -W error scripts/build.py
-
-      - name: Check mobile downloads, upstream rules, representative domains and repository health
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -W error scripts/health.py

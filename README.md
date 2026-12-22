@@ -51,7 +51,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 端口 53 和 853 规则约束进入普通规则匹配的连接。VPN 排除路由、应用内置 DoH 和断开 VPN 后的流量另受系统控制。Windows 和 Android 的联网探测及局域网保留系统解析例外。显式保护海外及 AI 域名，使用纯 IP DoH 作为外部解析器。Mihomo 对每条 PROXY 规则追加同条件 REJECT，阻止不支持 UDP 的节点回落直连。国内裸 IP 与私网允许直连，其他未匹配的 IPv6 地址拒绝。海外域名在进入 IP 规则之前可走代理。Shadowrocket 的 `proxy-dns-server` 用于节点引导，`direct-dns-server` 用于直连域名，代理侧 QUIC 受限。
 
-## 构建与告警
+## 构建与测试
 
 日常只编辑 `custom.yaml`。三个分类各写一次，空列表显式写 `[]`。添加域名时去掉 `[]`，另起一行写 `  - example.com`。构建会拒绝缺失或重复分类、空域名、超长域名和跨分类冲突。
 
@@ -62,27 +62,6 @@ python -W error scripts/build.py
 $env:REQUIRE_MIHOMO_TESTS = '1'
 python -m unittest discover -s tests -v
 python scripts/check_public.py --staged
-python scripts/health.py
 ```
 
-### 单一 `main` 分支
-
-仓库只保留 `main` 一个分支（不再维护额外的 `stable` 分支）。修改 `custom.yaml` 或脚本后，先在本地跑完上述构建、回归测试（含真实 Mihomo）与隐私扫描，确认通过后再推送到 `origin/main`；推送会自动触发 GitHub Actions 的 `build` 和 `guard-tests`，待绿灯后在电脑端运行 `tools/Update-VergeScript.cmd` 同步（手机端按每日周期自动拉取 `main`）。
-
-### 每日巡检和通知
-
-- 每天新加坡时间 10:17 计划运行。检查 HEAD 隐私、生成一致性、真实 Mihomo 分流和 DNS、8 份列表、4 个 Geo 数据库及 3 个上游仓库。GitHub 可能延迟调度。Windows 的 `guard-tests` 仅在推送、PR 与手动触发时运行。
-- 在 [72 个核心样本](tests/service_domains.json)和 [108 个扩展样本](tests/extended_domains.json)之外，自动把 `custom.yaml` 中尚未覆盖的直连域名加入扩展样本，检查 Mihomo 路由、DNS 和 Shadowrocket 分流。联网探测域名按系统 DNS 验证。另用本地回环模拟语音、游戏、组播、IPv6 等 UDP 路径。扩展样本差异在定时任务中仅记摘要，本地和发布验证严格检查。原有核心检查和 Steam 例外保留。
-- 部分列表下载失败时仍逐个判断 Shadowrocket 域名。按规则顺序，如果缺失列表命中与跳过会产生不同出口，该域名记为待确认。能确定的分流照常检查，摘要分别列出已检查、待确认与不符数量。模拟只覆盖域名规则，不能证明真实设备连接成功。
-- 每日和手动巡检还会匿名下载表中两个手机端文件并逐字节比较。与当前构建不同会再查 GitHub 上的 `main` 文件，以兼容本地尚未推送或巡检期间又有新提交的情况。这里只验证下载地址和文件内容，手机是否加载仍需核对版本标记。
-- 分流回归、证书与完整性错误、无效规则立即失败。推送检查严格验证构建依赖。手动巡检经重试仍取不到必要文件也会失败。
-- 定时巡检对临时网络错误、下载截断和 HTML 拦截页做重试与复查。上游 CDN 有备用源，手机配置只检查真实下载地址。主地址连续 4 轮不可用时提醒一次，全部来源连续 2 轮不可用时提前提醒或升级。HTTP 404/410 首次发现立即提醒。
-- 同一任务按资源去重。文件缺失或全面中断已提醒后，即使 404、410、超时和仅备用源可用交替出现，也只记摘要。主地址恢复后重新计数。其他资源独立计数，分流和完整性错误始终报告。
-- 读取最近 10 次已结束的定时任务注解时，跳过取消、超时和未留下可用状态的失败任务。历史读取失败会重试，仍不可用时推迟普通超时的升级，严重错误继续报告。可选资源超时、仓库活跃度、列表规模或分类改变而实际分流正确时仅记摘要。
-- 测试依赖不可用时定时巡检明确标记覆盖不完整，继续执行独立测试。发布检查缺少任何必要依赖都会失败。没有额外的 Issue 告警、恢复评论或发信服务。邮件取决于 [GitHub Actions 通知设置](https://docs.github.com/en/subscriptions-and-notifications/how-tos/managing-github-actions-notifications)。平台级失败和核心测试失败仍可能产生通知。
-
-### 定时巡检停用保护
-
-- [每周检查](.github/workflows/schedule-watch.yml)计划在新加坡时间周三 11:43 运行。仅在原仓库的 `main` 上使用内置令牌的 `actions: write` 权限，调用 GitHub 启用接口维护自身和 `build.yml`，不检出代码、不写提交。手动暂停会保留。
-- 每周检查只认最近 72 小时内成功的定时巡检，推送和手动运行不计入。发现因不活跃停用时自动恢复，复核状态后补跑一次。读写接口短时失败会重试，补跑请求只发一次。恢复成功不另发通知，无法核验或长期没有成功巡检时通过 Actions 失败通知提醒。
-- GitHub [规定公开仓库连续 60 天无活动会暂停定时任务](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows)，未保证对已启用任务调用接口会重置计时。若两者均停用，需在 [Actions（操作）](https://github.com/liberum57/proxy-rules-hub/actions) 中对两者分别点 `Enable workflow（启用工作流）`。只停用每周检查即可撤销自动维护。
+向 `main` 推送或发起合并请求时，GitHub Actions 自动运行 `build` 和 `guard-tests`。测试使用真实 Mihomo 内核核对[域名样本](tests/service_domains.json)和自定义直连域名的路由及 DNS，并验证 Shadowrocket 配置、Windows 同步工具和 Guard。推送检查通过后，用 `tools/Update-VergeScript.cmd` 同步电脑端。各客户端按自身设置更新规则和数据库。

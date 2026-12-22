@@ -26,10 +26,7 @@ DIST_DIR = os.path.join(ROOT, "dist")
 # avoids unofficial testingcf alias WAF/403 flakes & future deprecation).
 JSDELIVR_HOST = "cdn.jsdelivr.net"
 REPO_SLUG = "liberum57/proxy-rules-hub"
-MOBILE_FILES = {"flclash": "dist/clash-verge/Script.js", "shadowrocket": "dist/shadowrocket/rules.conf"}
-MOBILE_URLS = {name: f"https://raw.githubusercontent.com/{REPO_SLUG}/main/{path}"
-               for name, path in MOBILE_FILES.items()}
-SHADOWROCKET_UPDATE_URL = MOBILE_URLS["shadowrocket"]
+SHADOWROCKET_UPDATE_URL = f"https://raw.githubusercontent.com/{REPO_SLUG}/main/dist/shadowrocket/rules.conf"
 
 RULES_VERSION_RE = re.compile(r"rules-version:\s*([a-f0-9]{12})")
 SOURCE_VERSION_RE = re.compile(r"source-version:\s*([a-f0-9]{8})")
@@ -57,9 +54,6 @@ SHADOWROCKET_RULES_URLS = {
     "proxy_domain_set": jsd("Loyalsoldier/surge-rules@release/proxy.txt"),
     "direct_domain_set": jsd("Loyalsoldier/surge-rules@release/direct.txt"),
 }
-
-# Backward-compatible alias for audit/tests.
-APPLE_RULES_URLS = SHADOWROCKET_RULES_URLS
 
 VALID_DOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
 
