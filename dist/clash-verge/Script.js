@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: b9e54ab3f408 | source-version: 6fc0ed6d
-// active-marker: DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT
+// rules-version: d8a9e2be0967 | source-version: 6fc0ed6d
+// active-marker: DOMAIN,ver-d8a9e2be.src-6fc0ed6d.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "b9e54ab3f408";
+const RULES_VERSION = "d8a9e2be0967";
 const SOURCE_VERSION = "6fc0ed6d";
-const ACTIVE_MARKER = "ver-b9e54ab3.src-6fc0ed6d.rules.invalid";
+const ACTIVE_MARKER = "ver-d8a9e2be.src-6fc0ed6d.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -12,7 +12,7 @@ const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 const CN_DOH = ["https://223.5.5.5/dns-query#DIRECT", "https://1.12.12.12/dns-query#DIRECT"];
 const OVERSEAS_DOH = ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-query#PROXY"];
 
-// Only explicit network adapters. Profile-level configuration is never copied.
+// Only explicit network adapters. Never merge a subscription into the output.
 const PROTOCOLS = /^(ss|ssr|socks5|http|vmess|vless|snell|trojan|hysteria|hysteria2|wireguard|tuic|shadowquic|gost-relay|ssh|mieru|anytls|sudoku|masque|trusttunnel)$/;
 const RESERVED = /^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|REMATCH|GLOBAL|PROXY|DNS|故障转移|最低延迟|__proto__|constructor|prototype)$/i;
 
@@ -89,6 +89,22 @@ function subscriptionNodes(nodes) {
   });
 }
 
+// Verge 2.6 compares its snapshot before restoring it. Omitting a key also triggers a warning.
+function preserveVergeSettings(src, config) {
+  const pipe = src["external-controller-pipe"];
+  if (src["external-controller"] !== "" || typeof pipe !== "string" || !pipe.startsWith("\\\\.\\pipe\\")) return;
+  // Windows Verge has already applied these settings. Never import a TCP controller or other listeners.
+  for (const key of ["external-controller", "external-controller-pipe", "external-controller-cors",
+                     "secret", "mixed-port", "log-level", "unified-delay"]) {
+    if (Object.prototype.hasOwnProperty.call(src, key)) config[key] = src[key];
+  }
+  // Unsaved TUN fields can come from the subscription. Echo only present Windows defaults.
+  const tun = src.tun || {};
+  if (tun.device === "Mihomo") config.tun.device = tun.device;
+  if (tun["dns-mode"] === "") config.tun["dns-mode"] = tun["dns-mode"];
+  if (tun.mtu === 1500) config.tun.mtu = tun.mtu;
+}
+
 function main(input, profileName) {
   const isVerge = typeof globalThis !== "undefined" && globalThis.__verge_config__ === input;
   try {
@@ -103,7 +119,9 @@ function main(input, profileName) {
         }
       });
     }
-    return personalConfig(subscriptionNodes(candidates), isVerge, !(isVerge && src.tun && src.tun.enable === false));
+    const config = personalConfig(subscriptionNodes(candidates), isVerge, !(isVerge && src.tun && src.tun.enable === false));
+    if (isVerge) preserveVergeSettings(src, config);
+    return config;
   } catch (error) {
     // Never return the airport object, even on malformed data.
     return personalConfig([], isVerge, true);
@@ -437,7 +455,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-d8a9e2be.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
@@ -465,7 +483,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-b9e54ab3.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-d8a9e2be.src-6fc0ed6d.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",

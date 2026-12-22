@@ -349,7 +349,7 @@ const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
 const CN_DOH = {json.dumps(CN_DOH)};
 const OVERSEAS_DOH = {json.dumps(REMOTE_DOH)};
 
-// Only explicit network adapters. Profile-level configuration is never copied.
+// Only explicit network adapters. Never merge a subscription into the output.
 const PROTOCOLS = /^(ss|ssr|socks5|http|vmess|vless|snell|trojan|hysteria|hysteria2|wireguard|tuic|shadowquic|gost-relay|ssh|mieru|anytls|sudoku|masque|trusttunnel)$/;
 const RESERVED = /^(DIRECT|REJECT|REJECT-DROP|COMPATIBLE|PASS|PASS-RULE|REMATCH|GLOBAL|PROXY|DNS|故障转移|最低延迟|__proto__|constructor|prototype)$/i;
 
@@ -426,6 +426,22 @@ function subscriptionNodes(nodes) {{
   }});
 }}
 
+// Verge 2.6 compares its snapshot before restoring it. Omitting a key also triggers a warning.
+function preserveVergeSettings(src, config) {{
+  const pipe = src["external-controller-pipe"];
+  if (src["external-controller"] !== "" || typeof pipe !== "string" || !pipe.startsWith("\\\\.\\pipe\\")) return;
+  // Windows Verge has already applied these settings. Never import a TCP controller or other listeners.
+  for (const key of ["external-controller", "external-controller-pipe", "external-controller-cors",
+                     "secret", "mixed-port", "log-level", "unified-delay"]) {{
+    if (Object.prototype.hasOwnProperty.call(src, key)) config[key] = src[key];
+  }}
+  // Unsaved TUN fields can come from the subscription. Echo only present Windows defaults.
+  const tun = src.tun || {{}};
+  if (tun.device === "Mihomo") config.tun.device = tun.device;
+  if (tun["dns-mode"] === "") config.tun["dns-mode"] = tun["dns-mode"];
+  if (tun.mtu === 1500) config.tun.mtu = tun.mtu;
+}}
+
 function main(input, profileName) {{
   const isVerge = typeof globalThis !== "undefined" && globalThis.__verge_config__ === input;
   try {{
@@ -440,7 +456,9 @@ function main(input, profileName) {{
         }}
       }});
     }}
-    return personalConfig(subscriptionNodes(candidates), isVerge, !(isVerge && src.tun && src.tun.enable === false));
+    const config = personalConfig(subscriptionNodes(candidates), isVerge, !(isVerge && src.tun && src.tun.enable === false));
+    if (isVerge) preserveVergeSettings(src, config);
+    return config;
   }} catch (error) {{
     // Never return the airport object, even on malformed data.
     return personalConfig([], isVerge, true);

@@ -136,6 +136,38 @@ class ScriptPrivacyTests(unittest.TestCase):
                 app["dns"]["nameserver-policy"] = normalized
                 self.assertEqual(app, generic)
 
+    def test_verge_windows_managed_fields_survive_without_changing_effective_config(self):
+        # Verge 2.6 compares the pre-script snapshot with the result before restoring it.
+        managed = {
+            "external-controller": "", "external-controller-pipe": r"\\.\pipe\verge-test",
+            "external-controller-cors": {"allow-origins": ["tauri://localhost"]},
+            "secret": "fixture", "mixed-port": 17890, "log-level": "warning", "unified-delay": False,
+        }
+        gui_tun = {"device": "Mihomo", "dns-mode": "", "mtu": 1500}
+        clean = [{"proxies": nodes, "tun": {"enable": enabled}}
+                 for nodes in ([], [HOST], [HOST, BLOCKED]) for enabled in (True, False)]
+        merged = [{**case, **managed, "tun": {**case["tun"], **gui_tun}} for case in clean]
+        for expected, actual in zip(generate(clean, verge=True), generate(merged, verge=True)):
+            expected.update(managed)
+            expected["tun"].update(gui_tun)
+            self.assertEqual(actual, expected)
+        self.assertEqual(generate(merged), generate(clean))
+
+    def test_verge_does_not_import_arbitrary_controller_or_tun_overrides(self):
+        case = {"proxies": [HOST], "external-controller": "0.0.0.0:9090", "secret": "fixture",
+                "external-controller-pipe": r"\\.\pipe\verge-test", "external-controller-tls": ":9091",
+                "listeners": [{"type": "http"}], "allow-lan": True,
+                "tun": {"device": "other", "dns-mode": "disabled", "mtu": 24, "strict-route": False,
+                        "dns-hijack": [], "route-exclude-address": ["0.0.0.0/0"]}}
+        baseline, exposed, missing_pipe, windows = generate([
+            {"proxies": [HOST]}, case, {**case, "external-controller": "", "external-controller-pipe": ""},
+            {**case, "external-controller": ""}], verge=True)
+        self.assertEqual(exposed, baseline)
+        self.assertEqual(missing_pipe, baseline)
+        for key in ("external-controller", "external-controller-pipe", "secret"):
+            windows.pop(key)
+        self.assertEqual(windows, baseline)
+
     def test_airport_subscription_rules_dns_groups_and_untrusted_keys_are_fully_overridden(self):
         case = {
             "proxies": [HOST],
