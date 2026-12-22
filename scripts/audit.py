@@ -1,11 +1,14 @@
 """Check GeoX binary assets, public list sizes and domain decisions in Shadowrocket config."""
 from pathlib import Path
 import http.client
+import json
 import re
 import time
 import ssl
 import urllib.error
 import urllib.request
+
+import build
 
 # Reference snapshot for the 8 lists actually used by Shadowrocket. Review large changes before updating.
 BASELINES = {
@@ -25,6 +28,17 @@ TRANSIENT_HTTP_CODES = {403, 408, 429, 500, 502, 503, 504}
 
 class HtmlInterstitialError(ValueError):
     """Raised when an HTTP 200 response unexpectedly serves an HTML WAF/error page."""
+
+
+def load_services():
+    """Share the same custom direct probes across Mihomo and Shadowrocket."""
+    tests = Path(__file__).resolve().parents[1] / "tests"
+    core = json.loads((tests / "service_domains.json").read_text("utf8"))
+    extra = json.loads((tests / "extended_domains.json").read_text("utf8"))
+    known = set(core["domestic"] + extra["domestic"])
+    direct = build.parse_custom_yaml(build.CUSTOM_YAML)["direct_domains"]
+    extra["domestic"].extend(host for host in direct if host not in known)
+    return core, extra
 
 
 def _looks_like_html_bytes(data):

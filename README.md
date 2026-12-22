@@ -53,7 +53,9 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 ## 构建与告警
 
-日常只编辑 `custom.yaml`。每个分类只写一次。添加域名时把空列表 `[]` 去掉，另起一行写 `  - example.com`。构建时拒绝重复分类、空域名、超长域名和跨分类冲突。使用 GitHub noreply 提交身份，首次克隆可用 `git config --local core.hooksPath .githooks` 开启本地提交前检查。不要依赖公开推送后的 CI 保护已泄露内容。
+日常只编辑 `custom.yaml`。三个分类各写一次，空列表显式写 `[]`。添加域名时去掉 `[]`，另起一行写 `  - example.com`。构建会拒绝缺失或重复分类、空域名、超长域名和跨分类冲突。
+
+使用 GitHub noreply 提交身份。首次克隆后用 `git config --local core.hooksPath .githooks` 启用两个本地钩子。提交前扫描隐私，推送到 `main` 前在临时目录重建待推提交，逐字节核对产物、检查 JS 并运行含真实 Mihomo 的离线测试。缺少依赖或验证失败会停止推送。手机直接读取 `main`，不会等待远端 CI。
 
 ```powershell
 python -W error scripts/build.py
@@ -70,7 +72,7 @@ python scripts/health.py
 ### 每日巡检和通知
 
 - 每天新加坡时间 10:17 计划运行。检查 HEAD 隐私、生成一致性、真实 Mihomo 分流和 DNS、8 份列表、4 个 Geo 数据库及 3 个上游仓库。GitHub 可能延迟调度。Windows 的 `guard-tests` 仅在推送、PR 与手动触发时运行。
-- 180 个代表域名分为 [72 个核心样本](tests/service_domains.json)和 [108 个扩展样本](tests/extended_domains.json)。另用本地回环模拟语音、游戏、组播、IPv6 等 UDP 路径。扩展样本的新增差异在定时任务中仅记摘要，本地和发布验证严格检查。原有核心检查、Steam 例外及其告警条件保留。
+- 在 [72 个核心样本](tests/service_domains.json)和 [108 个扩展样本](tests/extended_domains.json)之外，自动把 `custom.yaml` 中尚未覆盖的直连域名加入扩展样本，检查 Mihomo 路由、DNS 和 Shadowrocket 分流。联网探测域名按系统 DNS 验证。另用本地回环模拟语音、游戏、组播、IPv6 等 UDP 路径。扩展样本差异在定时任务中仅记摘要，本地和发布验证严格检查。原有核心检查和 Steam 例外保留。
 - 部分列表下载失败时仍逐个判断 Shadowrocket 域名。按规则顺序，如果缺失列表命中与跳过会产生不同出口，该域名记为待确认。能确定的分流照常检查，摘要分别列出已检查、待确认与不符数量。模拟只覆盖域名规则，不能证明真实设备连接成功。
 - 每日和手动巡检还会匿名下载表中两个手机端文件并逐字节比较。与当前构建不同会再查 GitHub 上的 `main` 文件，以兼容本地尚未推送或巡检期间又有新提交的情况。这里只验证下载地址和文件内容，手机是否加载仍需核对版本标记。
 - 分流回归、证书与完整性错误、无效规则立即失败。推送检查严格验证构建依赖。手动巡检经重试仍取不到必要文件也会失败。

@@ -174,7 +174,7 @@ def parse_custom_yaml(path):
         "reject_domains": [],
     }
     current_key = None
-    seen_keys = set()
+    explicit_empty = {}
     with open(path, "r", encoding="utf-8") as f:
         for line_no, raw_line in enumerate(f, 1):
             line = raw_line.split("#", 1)[0].strip()
@@ -185,10 +185,10 @@ def parse_custom_yaml(path):
                 key = m_key.group(1)
                 if key not in cfg:
                     raise ValueError(f"Unknown key in custom.yaml:{line_no}: {key}")
-                if key in seen_keys:
+                if key in explicit_empty:
                     raise ValueError(f"Duplicate key in custom.yaml:{line_no}: {key}")
-                seen_keys.add(key)
-                current_key = None if m_key.group(2) else key
+                explicit_empty[key] = bool(m_key.group(2))
+                current_key = None if explicit_empty[key] else key
                 continue
             if re.match(r"^-\s+", line) and current_key is not None:
                 val = line[1:].strip().lower()
@@ -203,6 +203,11 @@ def parse_custom_yaml(path):
                     cfg[current_key].append(val)
                 continue
             raise ValueError(f"Invalid line in custom.yaml:{line_no}")
+    for key, domains in cfg.items():
+        if key not in explicit_empty:
+            raise ValueError(f"Missing category in custom.yaml: {key}")
+        if not domains and not explicit_empty[key]:
+            raise ValueError(f"Empty category in custom.yaml: use {key}: []")
     # Detect cross-list domain conflicts (e.g. same domain in both direct_domains and proxy_domains)
     lists = [
         ("direct_domains", set(cfg["direct_domains"])),

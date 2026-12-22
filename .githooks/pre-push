@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+py=python
+if command -v python3 >/dev/null 2>&1 && python3 -V >/dev/null 2>&1; then
+    py=python3
+fi
+while read -r local_ref oid remote_ref old_oid; do
+    [ "$remote_ref" = refs/heads/main ] || continue
+    [ "$local_ref" != "(delete)" ] || continue
+    "$py" -B scripts/check_push.py "$oid" </dev/null
+done

@@ -6,7 +6,6 @@ Runs with Python stdlib unittest (zero extra dependencies, zero network calls).
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
@@ -149,6 +148,19 @@ class BinaryAndTextHealthTests(unittest.TestCase):
 
 
 class CustomYamlParserTests(unittest.TestCase):
+    def test_requires_all_categories_and_explicit_empty_lists(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "custom.yaml"
+            keys = ("direct_domains", "proxy_domains", "reject_domains")
+            rows = [key + ": []" for key in keys]
+            path.write_text("\n".join(rows), "utf8")
+            self.assertEqual(builder.parse_custom_yaml(path), {key: [] for key in keys})
+            for content in ["", "# no rules", *("\n".join(r for r in rows if r != row) for row in rows),
+                            "direct_domains: []\nproxy_domains: # missing items\nreject_domains: []"]:
+                with self.subTest(content=content), self.assertRaises(ValueError):
+                    path.write_text(content, "utf8")
+                    builder.parse_custom_yaml(path)
+
     def test_ambiguous_or_invalid_rules_fail_before_generation(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "custom.yaml"
@@ -211,9 +223,19 @@ class CustomYamlParserTests(unittest.TestCase):
 
 
 class GeneratedDistRegressionTests(unittest.TestCase):
+    def test_direct_probes_follow_custom_rules_without_duplicates(self):
+        core, extra = audit.load_services()
+        hosts = core["domestic"] + extra["domestic"]
+        self.assertTrue(set(self.cfg["direct_domains"]).issubset(hosts))
+        with mock.patch.object(builder, "parse_custom_yaml", return_value={
+                "direct_domains": [core["domestic"][0], extra["domestic"][0], "new.example"]}):
+            core, extra = audit.load_services()
+        hosts = core["domestic"] + extra["domestic"]
+        self.assertIn("new.example", extra["domestic"])
+        self.assertEqual(len(hosts), len(set(hosts)))
+
     def test_all_ai_pins_have_cross_client_route_and_dns_probes(self):
-        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-        extra = json.loads((ROOT / "tests/extended_domains.json").read_text("utf8"))
+        services, extra = audit.load_services()
         self.assertEqual(set(services), set(extra))
         hosts = [host for group in services for host in services[group] + extra[group]]
         self.assertTrue(all(builder.VALID_DOMAIN_RE.fullmatch(host) for host in hosts))
@@ -243,8 +265,8 @@ class GeneratedDistRegressionTests(unittest.TestCase):
         self.assertEqual(actual_files, set(expected))
         for rel, content in expected.items():
             self.assertEqual(
-                self._read(rel),
-                content,
+                (self.dist / rel).read_bytes(),
+                content.encode("utf8"),
                 f"dist/{rel} is out of date; run `python -W error scripts/build.py`",
             )
 

@@ -12,7 +12,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from audit import (HtmlInterstitialError, audit_profiles, audit_sizes, check_binary, fetch_text, shadowrocket_list_urls)
+from audit import (HtmlInterstitialError, audit_profiles, audit_sizes, check_binary, fetch_text,
+                   load_services, shadowrocket_list_urls)
 from build import GEOX_URLS, MOBILE_FILES, MOBILE_URLS, REPO_SLUG, SHADOWROCKET_RULES_URLS, SHADOWROCKET_UPDATE_URL
 
 STATE_UNKNOWN_TOKEN = "__state_unknown__"
@@ -235,8 +236,7 @@ def run():
         raise ValueError("Unexpected remote lists")
     if "update-url = " + SHADOWROCKET_UPDATE_URL not in sr or not all(u in js for u in GEOX_URLS.values()):
         raise ValueError("Unexpected release URLs")
-    services = json.loads(Path("tests/service_domains.json").read_text("utf8"))
-    extra = json.loads(Path("tests/extended_domains.json").read_text("utf8"))
+    services, extra = load_services()
     combined = {key: services[key] + extra[key] for key in services}
     resources = {**SHADOWROCKET_RULES_URLS, **GEOX_URLS}
     repos = {re.search(r"/gh/([^/]+/[^/@]+)@", u).group(1) for u in resources.values()}

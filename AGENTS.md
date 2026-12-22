@@ -25,7 +25,7 @@
 - 只保留 `main` 单一分支（不再使用 `stable` 分支）。修改后先在本地运行构建、全量测试（含真实 Mihomo）与隐私扫描，通过后直接推送到 `origin/main`，由 GitHub Actions 自动验证 `build` 与 `guard-tests`，随后同步电脑端。
 - 只接收直接列出的节点与内联 payload。机场和自建节点共享规则，按订阅顺序保留手选节点。
 - 客户端设置尽量沿用官方默认值（仅改动必要项，保留 FlClash LocalSend 局域网私网绕过）。节点 TLS 兼容机场显式声明的布尔值 `skip-cert-verify` 与 `sni`/`servername`/`pinSHA256` 别名；有显式证书指纹时优先校验指纹并移除 `skip-cert-verify`，未设置 `skip-cert-verify: true` 的节点默认严格校验，同时始终剔除全局 `tls` 与节点级 `ca`/`certificate`/`private-key-path` 等危险项。
-- 提交前运行 `python scripts/check_public.py --staged`，联网巡检使用 `python scripts/health.py`。
+- 首次克隆按 [README](README.md#构建与告警) 启用本地钩子。提交前运行 `python scripts/check_public.py --staged`，推送到 `main` 前钩子自动验证待推提交。联网巡检使用 `python scripts/health.py`。
 
 ## 核心安全与架构红线
 

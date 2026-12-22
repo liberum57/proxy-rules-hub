@@ -14,13 +14,13 @@ import time
 import unittest
 
 from test_privacy import BLOCKED, HOST, NODE, ROOT, generate
+import audit
 import build
 
 CORE = os.environ.get("MIHOMO_BIN") or shutil.which("mihomo")
 DATA = Path(os.environ.get("MIHOMO_DATA", Path(os.environ.get("APPDATA", "")) /
                            "io.github.clash-verge-rev.clash-verge-rev"))
-CORE_SERVICES = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-EXTRA_SERVICES = json.loads((ROOT / "tests/extended_domains.json").read_text("utf8"))
+CORE_SERVICES, EXTRA_SERVICES = audit.load_services()
 if not CORE and os.name == "nt":
     installed = Path("D:/Apps/Clash Verge/verge-mihomo.exe")
     if installed.is_file():
@@ -305,9 +305,10 @@ class RealCoreTests(unittest.TestCase):
         dns = generate([{"proxies": [HOST]}], verge=verge)[0]["dns"]
         # Distinct local response codes identify the chosen resolver. TXT avoids
         # Fake-IP synthesis, so a policy misclassification is visible.
-        markers = {tuple(build.CN_DOH): "success", tuple(build.REMOTE_DOH): "name_error"}
+        markers = {tuple(build.CN_DOH): "success", tuple(build.REMOTE_DOH): "name_error",
+                   ("system",): "format_error"}
         for key, servers in dns["nameserver-policy"].items():
-            dns["nameserver-policy"][key] = ["rcode://" + markers.get(tuple(servers), "format_error")]
+            dns["nameserver-policy"][key] = ["rcode://" + markers.get(tuple(servers), "refused")]
         for key in ("nameserver", "proxy-server-nameserver", "direct-nameserver"):
             dns[key] = ["rcode://" + markers[tuple(dns[key])]]
         with tempfile.TemporaryDirectory() as td, bind(True) as client:
@@ -316,7 +317,9 @@ class RealCoreTests(unittest.TestCase):
                 addr = holder.getsockname()
             dns.update({"listen": f"{addr[0]}:{addr[1]}", "default-nameserver": ["127.0.0.1"]})
             with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
-                cases = [(host, 0 if domestic else 3, extra) for host, domestic, extra in service_cases()]
+                # Captive portal checks intentionally use the system resolver.
+                cases = [(host, 1 if host in build.CAPTIVE_DOMAINS else 0 if domestic else 3, extra)
+                         for host, domestic, extra in service_cases()]
                 cases.append(("unlisted-host.route-audit-sample.com", 3, False))
                 for index, (domain, code, extra) in enumerate(cases, 1):
                     with self.service_case(extra, dns=domain, verge=verge, expected=code):
