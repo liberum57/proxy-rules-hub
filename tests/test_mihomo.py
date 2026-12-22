@@ -22,6 +22,8 @@ import build
 CORE = os.environ.get("MIHOMO_BIN") or shutil.which("mihomo")
 DATA = Path(os.environ.get("MIHOMO_DATA", Path(os.environ.get("APPDATA", "")) /
                            "io.github.clash-verge-rev.clash-verge-rev"))
+CORE_SERVICES = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
+EXTRA_SERVICES = json.loads((ROOT / "tests/extended_domains.json").read_text("utf8"))
 if not CORE and os.name == "nt":
     installed = Path("D:/Apps/Clash Verge/verge-mihomo.exe")
     if installed.is_file():
@@ -30,6 +32,13 @@ HAS_GEODATA = all((DATA / name).is_file() for name in ("geosite.dat", "geoip.dat
 if os.environ.get("REQUIRE_MIHOMO_TESTS") == "1" and not (CORE and NODE and HAS_GEODATA):
     raise RuntimeError("Native Mihomo tests require the core, Node and both Geo data files")
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def service_cases():
+    for extra, services in ((False, CORE_SERVICES), (True, EXTRA_SERVICES)):
+        for category, hosts in services.items():
+            for host in hosts:
+                yield host, category == "domestic", extra
 
 
 def bind(udp=False):
@@ -135,12 +144,12 @@ class RealCoreTests(unittest.TestCase):
             self.assertEqual(conn.recv(2), bytes([5, 0]))
             yield conn
 
-    def send_socks_udp(self, conn, sender, target_port, payload):
+    def send_socks_udp(self, conn, sender, target_port, payload, address=None):
         conn.sendall(bytes([5, 3, 0, 1]) + bytes(6))
         reply = conn.recv(32)
         self.assertEqual(reply[:4], bytes([5, 0, 0, 1]))
         udp_port = int.from_bytes(reply[8:10], "big")
-        packet = bytes([0, 0, 0, 1]) + socket.inet_aton("127.0.0.1")
+        packet = bytes(3) + (address or (bytes([1]) + socket.inet_aton("127.0.0.1")))
         packet += target_port.to_bytes(2, "big") + payload
         sender.sendto(packet, ("127.0.0.1", udp_port))
 
@@ -270,17 +279,33 @@ class RealCoreTests(unittest.TestCase):
                         self.send_socks_udp(conn, sender, dst, b"local-dns-port-test")
                         self.wait_for_route(log_path, b"[UDP]", marker, b"using REJECT")
 
+    @contextmanager
+    def service_case(self, extra, **case):
+        # New probes are strict locally and on push/manual runs. Daily jobs keep
+        # the existing alert surface. Do not publish raw core logs in summaries.
+        with self.subTest(**case):
+            try:
+                yield
+            except (AssertionError, OSError):
+                if not extra or os.getenv("GITHUB_EVENT_NAME") != "schedule":
+                    raise
+                message = "Extended Mihomo check failed: " + ", ".join(f"{k}={v}" for k, v in case.items())
+                print("::warning::" + message)
+                if os.getenv("GITHUB_STEP_SUMMARY"):
+                    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf8") as out:
+                        print("- " + message, file=out)
+
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_public_geodata_routes_and_custom_private_exception(self):
         cfg = build.parse_custom_yaml(build.CUSTOM_YAML)
         cfg["reject_domains"].append("router.lan")
-        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-        cases = [(host, label) for category, label in (("domestic", "DOMESTIC"), ("overseas", "OVERSEAS"), ("ai", "OVERSEAS"))
-                 for host in services[category]]
+        # The Steam exception was already a required TCP probe before expansion.
+        cases = [(host, "DOMESTIC" if domestic else "OVERSEAS", extra and host != "steamusercontent.com")
+                 for host, domestic, extra in service_cases()]
         meta = build.extract_version_info((ROOT / "dist/clash-verge/Script.js").read_text("utf8"))
         marker_host = meta["active_marker"].split(",")[1]
-        cases.extend([("steamusercontent.com", "OVERSEAS"), ("router.lan", "REJECT"), ("printer.lan", "DOMESTIC"),
-                      (marker_host, "REJECT"), ("unlisted-host.route-audit-sample.com", "OVERSEAS")])
+        cases.extend([("router.lan", "REJECT", False), ("printer.lan", "DOMESTIC", False),
+                      (marker_host, "REJECT", False), ("unlisted-host.route-audit-sample.com", "OVERSEAS", False)])
         # Every label terminates in REJECT. Observe the full decision with the
         # actual Geo databases, without sending application traffic outside.
         labels = {"PROXY": "OVERSEAS", "DIRECT": "DOMESTIC"}
@@ -290,18 +315,37 @@ class RealCoreTests(unittest.TestCase):
             for name in ("geosite.dat", "geoip.dat"):
                 shutil.copyfile(DATA / name, Path(td) / name)
             with self.run_loopback_core(td, rules=rules, **{"geodata-mode": True, "proxy-groups": groups}) as (port, log):
-                for domain, target in cases:
-                    with self.subTest(domain=domain), self.open_socks(port) as conn:
+                for domain, target, extra in cases:
+                    with self.service_case(extra, tcp=domain, expected=target), self.open_socks(port) as conn:
                         name = domain.encode()
                         self.send_socks_connect(conn, bytes([3, len(name)]) + name, 443)
                         conn.sendall(b"test")
-                        self.wait_for_route(log, name, b"using " + target.encode())
+                        self.wait_for_route(log, b"--> " + name + b":443 ", b"using " + target.encode())
                 for ip, family, atyp in [("192.168.1.1", socket.AF_INET, 1), ("223.5.5.5", socket.AF_INET, 1),
                                          ("2400:3200::1", socket.AF_INET6, 4)]:
                     with self.subTest(ip=ip), self.open_socks(port) as conn:
                         self.send_socks_connect(conn, bytes([atyp]) + socket.inet_pton(family, ip), 443)
                         conn.sendall(b"test")
                         self.wait_for_route(log, ip.encode(), b"using DOMESTIC")
+                for host, dst, target in [
+                    ("chatgpt.livekit.cloud", 3478, "OVERSEAS"), ("api.openai.com", 3478, "OVERSEAS"),
+                    ("steamcommunity.com", 27015, "OVERSEAS"), ("www.bilibili.com", 443, "DOMESTIC"),
+                    ("192.168.1.3", 53317, "DOMESTIC"), ("224.0.0.167", 53317, "DOMESTIC"),
+                    ("unlisted-host.route-audit-sample.com", 3478, "OVERSEAS"),
+                    ("unlisted-host.route-audit-sample.com", 443, "REJECT"),
+                    ("2606:4700:4700::1111", 3478, "REJECT"), ("2400:3200::1", 3478, "DOMESTIC"),
+                ]:
+                    if ":" in host:
+                        address = bytes([4]) + socket.inet_pton(socket.AF_INET6, host)
+                    elif host[0].isdigit():
+                        address = bytes([1]) + socket.inet_aton(host)
+                    else:
+                        address = bytes([3, len(host)]) + host.encode()
+                    with self.service_case(True, udp=host, dst=dst, expected=target), \
+                            self.open_socks(port) as conn, bind(True) as sender:
+                        self.send_socks_udp(conn, sender, dst, b"local-udp-test", address)
+                        self.wait_for_route(log, b"[UDP]", host.encode(), f":{dst} ".encode(),
+                                            b"using " + target.encode())
 
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_daily_service_dns_uses_expected_upstream(self):
@@ -311,8 +355,6 @@ class RealCoreTests(unittest.TestCase):
 
     def check_service_dns(self, verge):
         dns = generate([{"proxies": [HOST]}], verge=verge)[0]["dns"]
-        services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-        services["overseas"].append("unlisted-host.route-audit-sample.com")
         # Distinct local response codes identify the chosen resolver. TXT avoids
         # Fake-IP synthesis, so a policy misclassification is visible.
         markers = {tuple(build.CN_DOH): "success", tuple(build.REMOTE_DOH): "name_error"}
@@ -326,12 +368,15 @@ class RealCoreTests(unittest.TestCase):
                 addr = holder.getsockname()
             dns.update({"listen": f"{addr[0]}:{addr[1]}", "default-nameserver": ["127.0.0.1"]})
             with self.run_loopback_core(td, dns=dns, rules=["MATCH,REJECT"], **{"geodata-mode": True}):
-                for category, code in (("domestic", 0), ("overseas", 3), ("ai", 3)):
-                    for domain in services[category]:
-                        with self.subTest(domain=domain):
-                            name = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
-                            client.sendto(struct.pack("!6H", 1, 256, 1, 0, 0, 0) + name + b"\0\0\x10\0\x01", addr)
-                            self.assertEqual(client.recv(2048)[3] & 15, code)
+                cases = [(host, 0 if domestic else 3, extra) for host, domestic, extra in service_cases()]
+                cases.append(("unlisted-host.route-audit-sample.com", 3, False))
+                for index, (domain, code, extra) in enumerate(cases, 1):
+                    with self.service_case(extra, dns=domain, verge=verge, expected=code):
+                        name = b"".join(bytes([len(label)]) + label.encode() for label in domain.split("."))
+                        client.sendto(struct.pack("!6H", index, 256, 1, 0, 0, 0) + name + b"\0\0\x10\0\x01", addr)
+                        reply = client.recv(2048)
+                        self.assertEqual(int.from_bytes(reply[:2], "big"), index)
+                        self.assertEqual(reply[3] & 15, code)
 
     @unittest.skipUnless(HAS_GEODATA, "Needs local Geo data")
     def test_dns_reject_beats_private_ai_and_nested_direct(self):

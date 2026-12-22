@@ -32,7 +32,7 @@
 - **机场只提供节点**：`Script.js` 完全覆盖订阅中的 `proxy-groups`、`dns`、`rules`、`sniffer`、`tun`（保留 Verge 界面开关），并清理 `hosts`、`rule-providers`、`sub-rules`、`listeners`、`tunnels`、`ebpf`、`routing-mark`、`interface-name`、`ntp`。Shadowrocket 订阅仅在首页提供节点，`rules.conf` 全权控制规则与 DNS。
 - **统一策略**：国内直连，海外与未知域名默认走同一个 `PROXY`。核心海外与 AI 域名保留显式保护。Verge / FlClash 提供 `PROXY` 与多节点时的 `故障转移`、`最低延迟`（日常手选固定节点，失选先 REJECT，两个自动组只在手动选择后使用）。`GLOBAL` 是内核全局入口且不含 `DIRECT`。不要恢复 AI 专用组。
 - **直观版本识别**：产物头部带 `rules-version`、`source-version`（`custom.yaml` 共同指纹）与 `active-marker`；运行态规则列表第 3 条固定写入 `DOMAIN,ver-<8hex>.src-<8hex>.rules.invalid,REJECT`（RFC 2606 保留域名，无外连无泄露），方便在三端规则页或 `Test-VergeScriptSync.ps1` 直接核对内核是否已加载最新规则。
-- **测试与巡检**：`tests/service_domains.json` 用于真实 Mihomo 路由、DNS 与 Shadowrocket 公开列表巡检。每日另核对 GeoX、上游仓库和两个手机端实际下载文件。告警条件见 [README](README.md#每日巡检和通知)。更新 CI 中固定的 Mihomo 版本时同步更新 SHA-256。变更工作流文件名或必需任务名时，同步更新 Windows 同步工具及其离线测试。
+- **测试与巡检**：`tests/service_domains.json` 与 `tests/extended_domains.json` 分别维护核心和扩展样本，用于真实 Mihomo 路由、DNS 与 Shadowrocket 公开列表巡检。告警条件见 [README](README.md#每日巡检和通知)。更新 CI 中固定的 Mihomo 版本时同步更新 SHA-256。变更工作流文件名或必需任务名时，同步更新 Windows 同步工具及其离线测试。
 
 1. **严禁泄露敏感配置与个人隐私（公开仓库红线）**：**严禁写入任何节点密码、UUID、机场订阅链接、私钥、GitHub PAT、真实个人邮箱或私人/公司内网域名**；提交统一使用 GitHub `noreply` 邮箱（CI 内置凭据与个人邮箱扫描）。未经用户明确确认，不引入第三方中转服务。
 2. **单一编辑源原则**：

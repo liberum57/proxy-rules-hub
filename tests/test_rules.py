@@ -213,7 +213,11 @@ class CustomYamlParserTests(unittest.TestCase):
 class GeneratedDistRegressionTests(unittest.TestCase):
     def test_all_ai_pins_have_cross_client_route_and_dns_probes(self):
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
-        hosts = [host for group in services.values() for host in group]
+        extra = json.loads((ROOT / "tests/extended_domains.json").read_text("utf8"))
+        self.assertEqual(set(services), set(extra))
+        hosts = [host for group in services for host in services[group] + extra[group]]
+        self.assertTrue(all(builder.VALID_DOMAIN_RE.fullmatch(host) for host in hosts))
+        self.assertGreaterEqual(len(hosts), 150)
         self.assertEqual(len(hosts), len(set(hosts)))
         for suffix in builder.AI_SUFFIXES:
             self.assertTrue(any(h == suffix or h.endswith("." + suffix) for h in services["ai"]), suffix)

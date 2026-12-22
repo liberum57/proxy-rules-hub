@@ -273,23 +273,40 @@ def decisions(profile, lists):
         if kind in ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD"):
             rules.append((Domains([",".join(fields[:2])]), fields[2]))
         elif kind in ("RULE-SET", "DOMAIN-SET"):
-            rules.append((lists[fields[1]], fields[2]))
+            rules.append((lists.get(fields[1]), fields[2]))
         elif kind == "FINAL":
             final = fields[1]
     if final != "PROXY":
         raise ValueError("Expected FINAL,PROXY")
-    return lambda host: next((action for domains, action in rules if domains.matches(host)), final)
+
+    def decide(host):
+        # A missing list could match or pass through. Stop at the first known
+        # match, retaining all earlier possible winners. Never assume an empty list.
+        possible = set()
+        for domains, action in rules:
+            if domains is None:
+                possible.add(action)
+            elif domains.matches(host):
+                possible.add(action)
+                break
+        else:
+            possible.add(final)
+        return possible.pop() if len(possible) == 1 else None
+
+    return decide
 
 
 def audit_profiles(public_lists, services, dist=Path("dist")):
     tables = {url: Domains(lines) for url, lines in public_lists.items()}
-    failures = []
+    failures, pending = {}, []
     rel = "shadowrocket/rules.conf"
     decide = decisions((dist / rel).read_text("utf8"), tables)
     for category, hosts in services.items():
         expected = "DIRECT" if category == "domestic" else "PROXY"
         for host in hosts:
             actual = decide(host)
-            if actual != expected:
-                failures.append(f"{rel}: {host} expected {expected}, got {actual}")
-    return failures
+            if actual is None:
+                pending.append(host)
+            elif actual != expected:
+                failures[host] = f"{rel}: {host} expected {expected}, got {actual}"
+    return failures, pending

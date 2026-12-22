@@ -17,6 +17,69 @@ import health
 
 
 class ReleaseTests(TestCase):
+    def test_missing_lists_never_guess_a_conflicting_first_match(self):
+        profile = ("DOMAIN,early.test,PROXY\n"
+                   "RULE-SET,https://rules.test/a,DIRECT\n"
+                   "DOMAIN-SUFFIX,cn.test,DIRECT\n"
+                   "DOMAIN-SET,https://rules.test/b,PROXY\n"
+                   "FINAL,PROXY\n")
+        decide = audit.decisions(profile, {})
+        self.assertEqual(decide("early.test"), "PROXY")
+        self.assertEqual(decide("www.cn.test"), "DIRECT")
+        self.assertIsNone(decide("other.test"))
+        # With the first list present, missing proxy and final proxy agree.
+        decide = audit.decisions(profile, {"https://rules.test/a": audit.Domains(["hit.test"])})
+        self.assertEqual(decide("hit.test"), "DIRECT")
+        self.assertEqual(decide("other.test"), "PROXY")
+        # Missing direct ahead of a known proxy still makes that host ambiguous.
+        decide = audit.decisions(profile, {"https://rules.test/b": audit.Domains(["hit.test"])})
+        self.assertIsNone(decide("hit.test"))
+
+    @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_STEP_SUMMARY="")
+    @mock.patch("health.api", return_value={"archived": False, "pushed_at": "2099-01-01T00:00:00Z"})
+    @mock.patch("health.previous_warnings", return_value=set())
+    def test_partial_health_keeps_known_failures_and_separates_extra_probes(self, history, api):
+        services = [json.loads((ROOT / "tests" / path).read_text("utf8"))
+                    for path in ("service_domains.json", "extended_domains.json")]
+        domestic = set(services[0]["domestic"] + services[1]["domestic"])
+        overseas = {h for s in services for group in ("overseas", "ai") for h in s[group]}
+
+        def simulate(item, primary_only=False):
+            name, url = item
+            if name == "apple_cn" and partial:
+                raise TimeoutError()
+            if name in health.MOBILE_FILES or name in health.GEOX_URLS:
+                return None, None
+            if name == "private" and wrong:
+                return {"DOMAIN," + wrong}, None
+            if name == "direct_domain_set":
+                return domestic, None
+            if name == "proxy_domain_set":
+                return overseas, None
+            return {"DOMAIN,unused.test"}, None
+
+        for partial, wrong, status in [(True, "", 0), (True, "www.youtube.com", 1),
+                                       (True, "www.microsoft.com", 0), (False, "", 0)]:
+            out = io.StringIO()
+            with mock.patch("health.probe", side_effect=simulate), contextlib.redirect_stdout(out):
+                self.assertEqual(health.run(), status)
+            txt = out.getvalue()
+            if partial:
+                self.assertIn("7/8 lists", txt)
+                self.assertIn("Undetermined routes", txt)
+                pending = txt.split("Undetermined routes (missing lists): ")[1].splitlines()[0].split(", ")
+                self.assertIn("www.icloud.com", pending)
+                self.assertNotIn("chatgpt.com", pending)
+                self.assertNotIn("www.bilibili.com", pending)
+            else:
+                self.assertIn("0 undetermined, 0 mismatches", txt)
+            if wrong:
+                self.assertIn(wrong + " expected PROXY, got DIRECT", txt)
+        partial, wrong = False, "www.microsoft.com"
+        with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch"), \
+                mock.patch("health.probe", side_effect=simulate), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(health.run(), 1)
+
     def test_private_content_detection(self):
         for text in ("a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12, "https://example.invalid/?" + "token=xyz",
                      "person" + "@custom.invalid", "ghp_" + "PAT" * 12, "vless" + "://node",
@@ -32,7 +95,7 @@ class ReleaseTests(TestCase):
 
     @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule")
     @mock.patch("health.api", return_value={"archived": False, "pushed_at": "2099-01-01T00:00:00Z"})
-    @mock.patch("health.audit_profiles", return_value=[])
+    @mock.patch("health.audit_profiles", return_value=({}, []))
     @mock.patch("health.audit_sizes", return_value=[])
     def test_noisy_download_is_rechecked_and_persistent_failure_recorded(self, sizes, profiles, api):
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))
@@ -155,7 +218,7 @@ class ReleaseTests(TestCase):
     @mock.patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_STEP_SUMMARY="")
     @mock.patch("health.api", return_value={"archived": False, "pushed_at": "2099-01-01T00:00:00Z"})
     @mock.patch("health.audit_sizes", return_value=[])
-    @mock.patch("health.audit_profiles", return_value=[])
+    @mock.patch("health.audit_profiles", return_value=({}, []))
     def test_mobile_outage_is_rechecked_without_skipping_route_checks(self, profiles, sizes, api):
         def simulate(item, primary_only=False):
             name, url = item
@@ -313,7 +376,7 @@ class ReleaseTests(TestCase):
             buf = io.StringIO()
             with mock.patch("health.previous_warnings", return_value=previous), \
                     mock.patch("health.probe", side_effect=probe), \
-                    mock.patch("health.audit_profiles", return_value=[]), \
+                    mock.patch("health.audit_profiles", return_value=({}, [])), \
                     contextlib.redirect_stdout(buf):
                 self.assertEqual(health.run(), code)
             previous = {item for line in buf.getvalue().splitlines()

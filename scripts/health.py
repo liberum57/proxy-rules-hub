@@ -236,6 +236,8 @@ def run():
     if "update-url = " + SHADOWROCKET_UPDATE_URL not in sr or not all(u in js for u in GEOX_URLS.values()):
         raise ValueError("Unexpected release URLs")
     services = json.loads(Path("tests/service_domains.json").read_text("utf8"))
+    extra = json.loads(Path("tests/extended_domains.json").read_text("utf8"))
+    combined = {key: services[key] + extra[key] for key in services}
     resources = {**SHADOWROCKET_RULES_URLS, **GEOX_URLS}
     repos = {re.search(r"/gh/([^/]+/[^/@]+)@", u).group(1) for u in resources.values()}
     if len(repos) < 3:
@@ -306,22 +308,30 @@ def run():
                 notes.append("Archived or stale upstream: " + repo)
         except (OSError, KeyError, ValueError, TypeError, AttributeError, http.client.HTTPException):
             notes.append("Could not check upstream metadata: " + repo)
-    if len(public) == len(SHADOWROCKET_RULES_URLS):
-        for warning in audit_sizes(public, SHADOWROCKET_RULES_URLS):
-            notes.append(warning)
-        failed.extend(audit_profiles(public, services))
-        # Keep the upstream classification checks separate from first-match decisions.
-        for name in ("direct_domain_set", "proxy_domain_set"):
-            entries = public[resources[name]]
-            for group, hosts in services.items():
-                for host in hosts:
-                    labels = host.split(".")
-                    matched = host in entries or any("." + ".".join(labels[i:]) in entries for i in range(len(labels)))
-                    if matched != ((group == "domestic") == (name == "direct_domain_set")):
-                        notes.append(f"{name}: upstream classification changed for {host}")
-    else:
-        print("Domain audit incomplete. Not all lists could be fetched.")
-    summary = (f"{len(public)}/8 lists, {sum(map(len, services.values())) if len(public) == 8 else 0} domains, "
+    notes.extend(audit_sizes(public, SHADOWROCKET_RULES_URLS))
+    errors, pending = audit_profiles(public, combined)
+    core = {host for hosts in services.values() for host in hosts}
+    for host, error in errors.items():
+        if host in core or os.getenv("GITHUB_EVENT_NAME") != "schedule":
+            failed.append(error)
+        else:
+            notes.append("Extended check: " + error)
+    if pending:
+        notes.append("Undetermined routes (missing lists): " + ", ".join(pending))
+    # Classification is advisory and independent of first-match decisions.
+    for name in ("direct_domain_set", "proxy_domain_set"):
+        entries = public.get(resources[name])
+        if entries is None:
+            continue
+        for group, hosts in services.items():
+            for host in hosts:
+                labels = host.split(".")
+                matched = host in entries or any("." + ".".join(labels[i:]) in entries for i in range(len(labels)))
+                if matched != ((group == "domestic") == (name == "direct_domain_set")):
+                    notes.append(f"{name}: upstream classification changed for {host}")
+    total = sum(map(len, combined.values()))
+    summary = (f"{len(public)}/8 lists, {total-len(pending)}/{total} domains checked, "
+               f"{len(pending)} undetermined, {len(errors)} mismatches, "
                f"4 GeoX targets, {len(repos)} upstreams, {len(mobile_ok)}/{len(MOBILE_FILES)} mobile files. "
                f"Degraded: {', '.join(sorted(degraded)) or 'none'}.")
     return report(summary, failed, degraded, notes=notes, thresholds=thresholds)
