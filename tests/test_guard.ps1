@@ -16,6 +16,7 @@ function Get-AppxPackagesSafe([string]$NamePattern) {
     }
 }
 function Collect-ExesFromDir([string]$DirPath) {
+    if ($DirPath -ne 'C:\mock-codex-runtime') { return }
     Join-Path $DirPath 'dependencies\node\bin\node.exe'
 }
 $resolved = @(Resolve-TargetExecutables ([pscustomobject]@{enabled_apps = @("ChatGPT"); user_profile = $env:USERPROFILE}))
@@ -91,13 +92,16 @@ foreach ($script:narrow in @("address","port","nic")) {
 if ((Get-ProtectionPriority 'C:\mock\ChatGPT.exe') -ge (Get-ProtectionPriority 'C:\mock\git.exe')) {
     throw "Desktop apps must be protected first"
 }
-if (!(Get-GuardWarning $true $false $true $false)) { throw "No failure alert" }
-if (!(Get-GuardWarning $false $true $false $true)) { throw "No disconnect alert" }
-if (Get-GuardWarning $false $true $true $true) { throw "Alert after reconnect" }
-if (Get-GuardWarning $false $true $false $false) { throw "Alert without browser" }
-if (Get-GuardWarning $false $false $false $true) { throw "Alert during regular direct use" }
+if ($tree.Extent.Text -match 'NetworkProfile/Operational|chrome,msedge|browser-tun-disconnected') { throw "Browser monitor remains" }
+$roots = @(Get-GuardRoots "ChatGPT" "C:\mock")
+foreach ($suffix in @(".codex\.sandbox-bin",".codex\plugins\.plugin-appserver","AppData\Local\OpenAI\Codex\bin","AppData\Local\OpenAI\Codex\runtimes")) {
+    if ($roots -notcontains "C:\mock\$suffix") { throw "Missing root $suffix" }
+}
+if ((Get-GuardRoots "Antigravity" "C:\mock") -notcontains "C:\mock\AppData\Local\antigravity-updater") { throw "Missing updater" }
 # Pausing must prevent the scheduled sync from re-enabling the rules.
 $script:events = @()
+$WatchName = "mock-watch"
+$WatchArguments = "watch"
 $MonitorName = "mock-monitor"
 $TaskName = "mock-sync"
 $TaskArguments = "sync"
@@ -109,7 +113,7 @@ function Get-ScheduledTask($TaskName, $TaskPath, $ErrorAction) {
 function Disable-ScheduledTask($TaskName, $TaskPath, $ErrorAction) { $script:events += "disable:$TaskName" }
 function Stop-ScheduledTask($TaskName, $TaskPath, $ErrorAction) { $script:events += "stop:$TaskName" }
 Stop-GuardTasks
-if (($script:events -join ",") -ne "disable:mock-monitor,stop:mock-monitor,disable:mock-sync,stop:mock-sync") {
+if (($script:events -join ",") -ne "disable:mock-watch,stop:mock-watch,disable:mock-monitor,stop:mock-monitor,disable:mock-sync,stop:mock-sync") {
     throw "Scheduled task pause order is unsafe"
 }
 # Validate the command construction without touching Task Scheduler.
@@ -148,7 +152,7 @@ if (Test-RepeatAlert @($sent) 'task-disabled' $time) { throw "Suppressed new fau
 if (Test-RepeatAlert @("T sync-ok",$sent) 'sync-failed' $time) { throw "Missed recurrence" }
 
 # Simulate wake with a stale successful run, including concurrent real risks.
-function Get-ScheduledTask { [pscustomobject]@{State="Ready"} }
+function Get-ScheduledTask($TaskName) { if ($TaskName -eq $WatchName) { [pscustomobject]@{State="Running"} } else { [pscustomobject]@{State="Ready"} } }
 function Get-ScheduledTaskInfo { [pscustomobject]@{LastTaskResult=0;LastRunTime=(Get-Date).AddHours(-8)} }
 function Get-WinEvent($FilterHashtable) {
     if ($FilterHashtable.Id -eq 1) { [pscustomobject]@{TimeCreated=(Get-Date).AddSeconds(-9)} }
@@ -156,7 +160,7 @@ function Get-WinEvent($FilterHashtable) {
 }
 function Get-NetFirewallProfile { [pscustomobject]@{Enabled=$script:fw} }
 function Get-NetIPInterface { if ($script:tun) { "connected" } }
-function Get-Process { "browser" }
+function Get-Process { throw "Unexpected browser query" }
 function Write-GuardLog($Event) { $script:events += $Event }
 function Read-GuardLog {}
 function Send-GuardWarning($Cfg,$Message) { $script:events += $Message; return $true }
@@ -166,9 +170,19 @@ Test-GuardHealth $cfg
 if (($script:events -join ',') -ne 'monitor wake-grace') { throw "False alarm after wake: $script:events" }
 $script:fw = $script:tun = $false
 Test-GuardHealth $cfg
-if ($script:events -notcontains 'sent firewall-unavailable' -or $script:events -notcontains 'browser-tun-disconnected') {
+if ($script:events -notcontains 'sent firewall-unavailable') {
     throw "Wake grace hid real risk"
 }
+
+$script:fw = $true
+$script:narrow = ""
+$script:case = "current"
+$script:events = @()
+Confirm-GuardFailure $cfg "sync-failed" "test"
+if ($script:events -notcontains "rules-verified sync-failed" -or $script:events -match '^sent ') { throw "False alert after transient failure" }
+$script:case = "verify-bad"
+Confirm-GuardFailure $cfg "sync-failed" "test"
+if ($script:events -notcontains "sent sync-failed") { throw "Missed confirmed loss: $script:events" }
 
 # Exercise the real ACL validator with in-memory Windows security descriptors.
 $TrustedSids = @("S-1-5-18", "S-1-5-32-544")

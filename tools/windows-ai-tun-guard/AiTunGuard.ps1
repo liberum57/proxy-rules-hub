@@ -14,7 +14,7 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet("enable", "sync", "disable", "status", "uninstall", "dryrun", "verify", "monitor")]
+    [ValidateSet("enable", "sync", "disable", "status", "uninstall", "dryrun", "verify", "monitor", "watch")]
     [string]$Action = "status",
 
     [string]$ConfigPath = "",
@@ -35,12 +35,14 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
 
 $FirewallGroup = "AI-TUN-Guard"
 $TaskName = "AI-TUN-Guard-Sync"
+$WatchName = "AI-TUN-Guard-Watch"
 $MonitorName = "AI-TUN-Guard-Monitor"
 $InstallDir = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "AI-TUN-Guard"
 $InstalledScript = Join-Path $InstallDir "AiTunGuard.ps1"
 $InstalledConfig = Join-Path $InstallDir "config.json"
 $PowerShellExe = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
 $TaskArguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $InstalledScript + '" -Action sync -Silent'
+$WatchArguments = $TaskArguments.Replace("-Action sync ", "-Action watch ")
 $MonitorArguments = $TaskArguments.Replace("-Action sync ", "-Action monitor ")
 $TrustedSids = @("S-1-5-18", "S-1-5-32-544")
 $script:ScanFailed = $false
@@ -138,10 +140,35 @@ function Collect-ExesFromDir([string]$DirPath) {
     }
 }
 
+# Only application-owned locations. Never enumerate the entire profile, projects or shared runtimes.
+function Get-GuardRoots($App, $ProfileRoot) {
+    $relative = switch ($App) {
+        "ChatGPT" {
+            "AppData\Local\OpenAI\Codex\bin"
+            "AppData\Local\OpenAI\Codex\runtimes"
+            ".codex\.sandbox-bin"
+            ".codex\plugins\.plugin-appserver"
+            ".codex\plugins\cache\openai-bundled"
+            ".codex\.tmp\bundled-marketplaces\openai-bundled"
+        }
+        "Claude" {
+            "AppData\Local\AnthropicClaude"
+            "AppData\Roaming\Claude\claude-code"
+            foreach ($pkg in @(Get-ChildItem -LiteralPath (Join-Path $ProfileRoot "AppData\Local\Claude-Data") -Directory -Filter "claude_*" -ErrorAction SilentlyContinue)) {
+                "AppData\Local\Claude-Data\$($pkg.Name)\claude-code"
+            }
+            foreach ($pkg in @(Get-ChildItem -LiteralPath (Join-Path $ProfileRoot "AppData\Local\Packages") -Directory -Filter "Claude_*" -ErrorAction SilentlyContinue)) {
+                "AppData\Local\Packages\$($pkg.Name)\LocalCache\Roaming"
+            }
+        }
+        "Gemini" { "AppData\Local\Google\Gemini" }
+        "Antigravity" { "AppData\Local\Programs\Antigravity"; "AppData\Local\antigravity-updater" }
+    }
+    foreach ($path in $relative) { Join-Path $ProfileRoot $path }
+}
+
 function Resolve-TargetExecutables($Cfg) {
     $userProfile = Get-EffectiveUserProfile $Cfg
-    $localAppData = Join-Path $userProfile "AppData\Local"
-    $roamingAppData = Join-Path $userProfile "AppData\Roaming"
     $results = New-Object System.Collections.ArrayList
 
     foreach ($app in @($Cfg.enabled_apps)) {
@@ -159,26 +186,16 @@ function Resolve-TargetExecutables($Cfg) {
                 foreach ($pkg in (Get-AppxPackagesSafe "Claude")) {
                     $found += Collect-ExesFromDir $pkg.InstallLocation
                 }
-                $found += Collect-ExesFromDir (Join-Path $localAppData "AnthropicClaude")
-                $found += Collect-ExesFromDir (Join-Path $roamingAppData "Claude\claude-code")
-                $pkgRoot = Join-Path $localAppData "Packages"
-                if (Test-Path $pkgRoot) {
-                    Get-ChildItem -LiteralPath $pkgRoot -Directory -Filter "Claude_*" -ErrorAction Stop | ForEach-Object {
-                        $found += Collect-ExesFromDir (Join-Path $_.FullName "LocalCache\Roaming")
-                    }
-                }
             }
-            "^Gemini$" {
-                $found += Collect-ExesFromDir (Join-Path $localAppData "Google\Gemini")
-            }
-            "^Antigravity$" {
-                $found += Collect-ExesFromDir (Join-Path $localAppData "Programs\Antigravity")
-            }
+            "^(Gemini|Antigravity)$" {}
             default {
                 Write-Warning "Unknown app name in config.json: $appName (supported: ChatGPT, Claude, Gemini, Antigravity)"
             }
         }
 
+        foreach ($root in (Get-GuardRoots $appName $userProfile)) {
+            $found += Collect-ExesFromDir $root
+        }
         $uniqueExes = @($found | Where-Object { $_ } | Sort-Object -Unique)
         foreach ($exe in $uniqueExes) {
             [void]$results.Add([PSCustomObject]@{
@@ -317,13 +334,6 @@ function Assert-GuardFiles {
     Assert-ProtectedPath $InstalledConfig $false
 }
 
-function Get-GuardWarning([bool]$Unhealthy, [bool]$RecentDisconnect, [bool]$TunConnected, [bool]$BrowserOpen) {
-    if ($Unhealthy) { return "AI-TUN-Guard: protection check failed. Keep TUN on. Run Verify-Guard.cmd." }
-    if ($RecentDisconnect -and !$TunConnected -and $BrowserOpen) {
-        return "AI-TUN-Guard: Mihomo TUN disconnected. Browser traffic may go direct. Close sensitive tabs or reconnect TUN."
-    }
-}
-
 function Send-GuardWarning($Cfg, [string]$Message) {
     if (!$Message) { return }
     # Deliver only to interactive sessions belonging to the configured profile.
@@ -376,7 +386,7 @@ function Send-HealthAlert($Cfg, $Reason, $Detail) {
     } catch { $repeat = $false }
     Write-GuardLog "alert $Reason $Detail"
     if ($repeat) { Write-GuardLog "repeat $Reason"; return }
-    if (Send-GuardWarning $Cfg (Get-GuardWarning $true $false $false $false)) {
+    if (Send-GuardWarning $Cfg "AI-TUN-Guard: AI protection failure ($Reason). Keep TUN on. Run Verify-Guard.cmd.") {
         Write-GuardLog "sent $Reason"
     }
 }
@@ -393,7 +403,34 @@ function Get-SyncHealth($State, $Result, $LastRun, $Now, $Wake) {
     return "sync-overdue"
 }
 
+# A failed maintenance operation is not proof of an unprotected executable.
+function Confirm-GuardFailure($Cfg, $Reason, $Detail) {
+    Write-GuardLog "check $Reason $Detail"
+    try {
+        $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+        if (@($profiles | Where-Object { $_.Enabled -ne "True" }).Count) {
+            Send-HealthAlert $Cfg "firewall-unavailable" "sync=$Reason"
+            return
+        }
+        Sync-FirewallRules -Cfg $Cfg -RegisterTask $false -VerifyOnly $true
+        Write-GuardLog "rules-verified $Reason"
+    } catch {
+        if ($_.Exception.Data["GuardMissing"]) {
+            Send-HealthAlert $Cfg "sync-failed" "missing=$($_.Exception.Data['GuardMissing']) reason=$Reason"
+        } else {
+            Write-GuardLog "verify-inconclusive $Reason type=$($_.Exception.GetType().Name)"
+        }
+    }
+}
+
 function Test-GuardHealth($Cfg) {
+    $watch = Get-ScheduledTask -TaskName $WatchName -TaskPath "\" -ErrorAction SilentlyContinue
+    if (!$watch -or $watch.State -eq "Disabled") { Write-GuardLog "watch-unavailable" }
+    if ($watch -and $watch.State -eq "Ready" -and $watch.Actions[0].Execute -eq $PowerShellExe -and
+        $watch.Actions[0].Arguments -eq $WatchArguments) {
+        Start-ScheduledTask -InputObject $watch -ErrorAction SilentlyContinue
+        Write-GuardLog "watch-restart"
+    }
     $sync = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction SilentlyContinue
     $state = $result = $last = $wake = $null
     if ($sync) {
@@ -412,31 +449,78 @@ function Test-GuardHealth($Cfg) {
     }
     $health = Get-SyncHealth $state $result $last $now $wake
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
-    if (!$profiles.Count -or @($profiles | Where-Object { $_.Enabled -ne "True" }).Count) {
+    if (@($profiles | Where-Object { $_.Enabled -ne "True" }).Count) {
         Send-HealthAlert $Cfg "firewall-unavailable" "sync=$health"
+    } elseif (!$profiles.Count) {
+        throw "Firewall status unavailable."
     } elseif ($health -in @("healthy","pending","wake-grace")) {
         Write-GuardLog "monitor $health"
     } else {
-        Send-HealthAlert $Cfg $health "result=$result"
+        if ($health -eq "task-missing" -and @(Get-ScheduledTask -TaskPath "\" -ErrorAction Stop | Where-Object TaskName -eq $TaskName).Count) {
+            Write-GuardLog "task-query-transient"
+            return
+        }
+        if ($health -in @("task-disabled","task-missing")) {
+            Send-HealthAlert $Cfg $health "result=$result"
+        } else {
+            Confirm-GuardFailure $Cfg $health "result=$result"
+        }
     }
-    $recent = Get-WinEvent -FilterHashtable @{LogName="Microsoft-Windows-NetworkProfile/Operational";
-        Id=10001;StartTime=(Get-Date).AddSeconds(-40)} -ErrorAction SilentlyContinue |
-        Where-Object { $_.Properties[0].Value -eq "Mihomo" } | Select-Object -First 1
-    $connected = @(Get-NetIPInterface -InterfaceAlias "Mihomo" -ConnectionState Connected -ErrorAction SilentlyContinue).Count -gt 0
-    $browsers = @(Get-Process -Name chrome,msedge -ErrorAction SilentlyContinue).Count -gt 0
-    $warning = Get-GuardWarning $false ([bool]$recent) $connected $browsers
-    if ($warning) {
-        Write-GuardLog "browser-tun-disconnected"
-        Send-GuardWarning $Cfg $warning | Out-Null
+}
+
+# Never trust an event path as a firewall target. Only request a fresh scan by the protected task.
+function Watch-GuardUpdates($Cfg) {
+    $profileRoot = Get-EffectiveUserProfile $Cfg
+    $watchers = @()
+    try {
+        foreach ($app in $Cfg.enabled_apps) {
+            foreach ($root in (Get-GuardRoots $app $profileRoot)) {
+                if (!(Test-Path -LiteralPath $root -PathType Container)) { continue }
+                $fs = [IO.FileSystemWatcher]::new($root)
+                $watchers += $fs
+                $fs.IncludeSubdirectories = $true
+                $fs.NotifyFilter = [IO.NotifyFilters]"FileName, DirectoryName"
+                foreach ($kind in @("Created","Renamed","Error")) {
+                    Register-ObjectEvent -InputObject $fs -EventName $kind -SourceIdentifier "Guard.$($watchers.Count).$kind" | Out-Null
+                }
+                $fs.EnableRaisingEvents = $true
+            }
+        }
+        # Refresh registrations periodically to pick up replaced roots.
+        $until = [datetime]::UtcNow.AddHours(1)
+        while ([datetime]::UtcNow -lt $until) {
+            $event = Wait-Event -Timeout 60
+            if (!$event) { continue }
+            $changed = $false
+            foreach ($e in @(Get-Event)) {
+                Remove-Event -EventIdentifier $e.EventIdentifier
+                if ($e.SourceIdentifier -like "*.Error") { $changed = $true; continue }
+                $file = $e.SourceEventArgs.FullPath
+                if ($file -like "*.exe" -or (Test-Path -LiteralPath $file -PathType Container -ErrorAction SilentlyContinue)) { $changed = $true }
+            }
+            if (!$changed) { continue }
+            # Coalesce bursts without losing updates arriving during a scan.
+            do {
+                $job = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction Stop
+                if ($job.State -eq "Disabled") { return }
+                if ($job.State -ne "Running") { break }
+                Start-Sleep -Seconds 2
+            } while ($true)
+            Start-ScheduledTask -InputObject $job
+            Start-Sleep -Seconds 3
+        }
+    } finally {
+        Get-EventSubscriber | Where-Object SourceIdentifier -like "Guard.*" | Unregister-Event
+        foreach ($fs in $watchers) { $fs.Dispose() }
     }
 }
 
 function Stop-GuardTasks {
-    foreach ($name in @($MonitorName, $TaskName)) {
+    foreach ($name in @($WatchName, $MonitorName, $TaskName)) {
         $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
         if (!$task) { continue }
         # Never stop an unrelated task that happens to use our name.
-        $expected = if ($name -eq $TaskName) { $TaskArguments } else { $MonitorArguments }
+        $expected = if ($name -eq $TaskName) { $TaskArguments } elseif ($name -eq $WatchName) { $WatchArguments } else { $MonitorArguments }
         if (@($task.Actions).Count -ne 1 -or $task.Actions[0].Execute -ne $PowerShellExe -or
             $task.Actions[0].Arguments -ne $expected) { throw "Unexpected task action for $name." }
         $wasRunning = $task.State -in @("Running", "Queued")
@@ -454,12 +538,17 @@ function Register-AutoSyncTask {
     # 1) At every logon (covers all 4 apps on boot/login)
     $triggerLogon = New-ScheduledTaskTrigger -AtLogOn
 
-    # 2) Real-time on MSIX/Store app deployment/update (covers ChatGPT & Claude within ~2s)
+    # 2) Real-time on MSIX/Store app deployment/update
     $cimTriggerClass = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
     $triggerAppx = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
     $triggerAppx.Enabled = $true
     $triggerAppx.Subscription = "<QueryList><Query Id='0' Path='Microsoft-Windows-AppXDeploymentServer/Operational'><Select Path='Microsoft-Windows-AppXDeploymentServer/Operational'>*[System[(EventID=400)]]</Select></Query></QueryList>"
-    $triggerAppx.Delay = "PT2S"
+    $triggerAppx.Delay = "PT1S"
+    # A package can arrive while another sync is still inspecting its snapshot.
+    $settled = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
+    $settled.Enabled = $true
+    $settled.Subscription = $triggerAppx.Subscription
+    $settled.Delay = "PT45S"
 
     $resume = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
     $resume.Enabled = $true
@@ -485,20 +574,30 @@ function Register-AutoSyncTask {
     Register-ScheduledTask `
         -TaskName $TaskName `
         -Action $taskAction `
-        -Trigger @($triggerLogon, $triggerAppx, $triggerHourly, $resume) `
+        -Trigger @($triggerLogon, $triggerAppx, $triggerHourly, $resume, $settled) `
         -Principal $principal `
         -Settings $settings `
         -Description "Auto-sync AI-TUN-Guard Windows Firewall rules (AtLogOn + Resume + MSIX Update Event 400 + Hourly Diff Check)." `
         -Force | Out-Null
 
-    # No polling daemon. Debounce short reconnects and periodically check the sync job.
     $monitor = New-ScheduledTaskAction -Execute $PowerShellExe -Argument $MonitorArguments -WorkingDirectory $InstallDir
-    $disconnect = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
-    $disconnect.Enabled = $true
-    $disconnect.Subscription = "<QueryList><Query Id='0' Path='Microsoft-Windows-NetworkProfile/Operational'><Select Path='Microsoft-Windows-NetworkProfile/Operational'>*[System[EventID=10001] and EventData[Data[@Name='Name']='Mihomo']]</Select></Query></QueryList>"
-    $disconnect.Delay = "PT8S"
     $audit = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(30) -RepetitionInterval (New-TimeSpan -Hours 1)
-    Register-ScheduledTask -TaskName $MonitorName -Action $monitor -Trigger @($disconnect, $audit, $recheck) -Settings $settings -Principal $principal -Force | Out-Null
+    Register-ScheduledTask -TaskName $MonitorName -Action $monitor -Trigger @($audit, $recheck) -Settings $settings -Principal $principal -Force | Out-Null
+}
+
+function Register-UpdateWatch {
+    $old = Get-ScheduledTask -TaskName $WatchName -TaskPath "\" -ErrorAction SilentlyContinue
+    if ($old -and $old.State -eq "Running") {
+        if ($old.Actions[0].Execute -ne $PowerShellExe -or $old.Actions[0].Arguments -ne $WatchArguments) {
+            throw "Unexpected watch action."
+        }
+        Stop-ScheduledTask -InputObject $old
+    }
+    $action = New-ScheduledTaskAction -Execute $PowerShellExe -Argument $WatchArguments -WorkingDirectory $InstallDir
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+    Register-ScheduledTask -TaskName $WatchName -Action $action -Trigger @((New-ScheduledTaskTrigger -AtStartup),(New-ScheduledTaskTrigger -AtLogOn)) -Settings $settings -Principal $principal -Force | Out-Null
+    Start-ScheduledTask -TaskName $WatchName -TaskPath "\"
 }
 
 function Get-ProtectionPriority([string]$Path) {
@@ -508,6 +607,21 @@ function Get-ProtectionPriority([string]$Path) {
         '^(node|python3?|curl|git-remote-https|codex-app-server)\.exe$' { return 1 }
         default { return 2 }
     }
+}
+
+function Add-GuardBlock($item, $blockedAddrs) {
+    $exeName = Split-Path $item.Path -Leaf
+    $ruleName = "AI-TUN-Guard [$($item.App)] $exeName"
+    New-NetFirewallRule `
+        -DisplayName $ruleName `
+        -Group $FirewallGroup `
+        -Description "Fail-closed TUN-only outbound block for $($item.App): $($item.Path)" `
+        -Direction Outbound `
+        -Action Block `
+        -Program $item.Path `
+        -LocalAddress $blockedAddrs `
+        -Profile Any `
+        -Enabled True | Out-Null
 }
 
 function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $false) {
@@ -534,6 +648,7 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
 
     # Batch association lookups. Some hosts deny bulk reads, so fall back per missing ID.
     $apps = @{}
+    $added = 0
     $addresses = @{}
     $ports = @{}
     $adapters = @{}
@@ -542,6 +657,25 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
     if ($existingRules.Count -gt 1) {
         try {
             Get-NetFirewallApplicationFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $apps[$_.InstanceID] = $_ }
+        } catch { $apps = @{} }
+        if (!$VerifyOnly -and $apps.Count) {
+            $known = @{}
+            foreach ($existing in $existingRules) {
+                $filter = $apps[$existing.InstanceID]
+                if (!$filter) { $known = $null; break }
+                if ($filter.Program) { $known[$filter.Program] = $true }
+            }
+            if ($null -ne $known) {
+                foreach ($key in ($desiredByPath.Keys | Sort-Object { Get-ProtectionPriority $_ }, { $_ })) {
+                    if (!$known.ContainsKey($key)) {
+                        Add-GuardBlock $desiredByPath[$key] $blockedAddrs
+                        $validExistingPaths[$key] = $true
+                        $added++
+                    }
+                }
+            }
+        }
+        try {
             Get-NetFirewallAddressFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $addresses[$_.InstanceID] = $_ }
             Get-NetFirewallPortFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $ports[$_.InstanceID] = $_ }
             Get-NetFirewallInterfaceFilter -PolicyStore $store -ErrorAction Stop | ForEach-Object { $adapters[$_.InstanceID] = $_ }
@@ -606,7 +740,9 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
 
     if ($VerifyOnly) {
         if ($script:ScanFailed -or $validExistingPaths.Count -ne $desiredByPath.Count) {
-            throw "Scan incomplete or protection missing: $($validExistingPaths.Count)/$($desiredByPath.Count) verified."
+            $failure = [InvalidOperationException]::new("Scan incomplete or protection missing: $($validExistingPaths.Count)/$($desiredByPath.Count) verified.")
+            $failure.Data["GuardMissing"] = $desiredByPath.Count - $validExistingPaths.Count
+            throw $failure
         }
         Write-Info "[OK] Active outbound protection for $($validExistingPaths.Count) discovered executable(s)."
         foreach ($name in $Cfg.enabled_apps) {
@@ -615,22 +751,10 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
         return
     }
     # Add before removing. No removal on incomplete scans or failed additions.
-    $added = 0
     foreach ($key in ($desiredByPath.Keys | Sort-Object { Get-ProtectionPriority $_ }, { $_ })) {
         if (-not $validExistingPaths.ContainsKey($key)) {
             $item = $desiredByPath[$key]
-            $exeName = Split-Path $item.Path -Leaf
-            $ruleName = "AI-TUN-Guard [$($item.App)] $exeName"
-            New-NetFirewallRule `
-                -DisplayName $ruleName `
-                -Group $FirewallGroup `
-                -Description "Fail-closed TUN-only outbound block for $($item.App): $($item.Path)" `
-                -Direction Outbound `
-                -Action Block `
-                -Program $item.Path `
-                -LocalAddress $blockedAddrs `
-                -Profile Any `
-                -Enabled True | Out-Null
+            Add-GuardBlock $item $blockedAddrs
             $added++
         }
     }
@@ -685,7 +809,7 @@ function Uninstall-Guard {
         Write-Info "[OK] No firewall rules remained in group '$FirewallGroup'."
     }
 
-    foreach ($name in @($TaskName, $MonitorName)) {
+    foreach ($name in @($TaskName, $MonitorName, $WatchName)) {
         if (Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskName $name -TaskPath "\" -Confirm:$false -ErrorAction Stop
         }
@@ -704,7 +828,7 @@ function Uninstall-Guard {
         }
     }
     $leftRules = @(Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue)
-    $leftTask = Get-ScheduledTask -TaskName @($TaskName, $MonitorName) -TaskPath "\" -ErrorAction SilentlyContinue
+    $leftTask = Get-ScheduledTask -TaskName @($TaskName, $MonitorName, $WatchName) -TaskPath "\" -ErrorAction SilentlyContinue
     if ($leftTask -or $leftRules.Count) { throw "Guard cleanup incomplete." }
     Write-Info "[CLEAN] Verification: Rules=$($leftRules.Count), ScheduledTask=$(if ($leftTask) { 'Present' } else { 'None' })."
 }
@@ -726,6 +850,15 @@ function Test-GuardInstallation {
         @($monitor.Actions).Count -ne 1 -or $monitor.Actions[0].Execute -ne $PowerShellExe -or
         $monitor.Actions[0].Arguments -ne $MonitorArguments -or $monitor.Actions[0].WorkingDirectory -ne $InstallDir) {
         throw "Unexpected monitor task settings."
+    }
+    $watch = Get-ScheduledTask -TaskName $WatchName -TaskPath "\" -ErrorAction Stop
+    if (@($monitor.Triggers | Where-Object { $_.CimClass.CimClassName -eq "MSFT_TaskEventTrigger" -and $_.Subscription -match "NetworkProfile" }).Count) {
+        throw "Legacy browser trigger remains."
+    }
+    if ($watch.State -ne "Running" -or $watch.Principal.UserId -notin @("SYSTEM","NT AUTHORITY\SYSTEM","S-1-5-18") -or
+        @($watch.Actions).Count -ne 1 -or $watch.Actions[0].Execute -ne $PowerShellExe -or
+        $watch.Actions[0].Arguments -ne $WatchArguments -or $watch.Actions[0].WorkingDirectory -ne $InstallDir) {
+        throw "Update watcher unavailable or unexpected settings."
     }
     foreach ($pair in @(@($task,"PT15S"), @($monitor,"PT10M5S"))) {
         $resume = @($pair[0].Triggers | Where-Object {
@@ -792,6 +925,18 @@ function Show-Status($Cfg) {
     }
 }
 
+if ($Action -eq "watch") {
+    Assert-Admin
+    if ($ScriptFullPath -ne $InstalledScript -or $ConfigPath -ne $InstalledConfig -or $UserProfilePath) {
+        throw "Untrusted watch path."
+    }
+    while ($true) {
+        Assert-GuardFiles
+        if ((Get-ScheduledTask -TaskName $WatchName -TaskPath "\" -ErrorAction Stop).State -eq "Disabled") { return }
+        Watch-GuardUpdates (Load-GuardConfig)
+    }
+}
+
 $guardLock = $null
 try {
 if ($Action -notin @("status", "dryrun")) {
@@ -818,6 +963,7 @@ switch ($Action) {
         Install-GuardFiles -Cfg $cfg
         # Register before the first scan so transient failures are retried.
         Register-AutoSyncTask
+        Register-UpdateWatch
         Sync-FirewallRules -Cfg $cfg -RegisterTask $true
         Test-GuardInstallation
         Write-GuardLog "sync-ok"
@@ -827,14 +973,14 @@ switch ($Action) {
         try {
             Sync-FirewallRules -Cfg $cfg -RegisterTask $false
         } catch {
-            try { Send-HealthAlert $cfg "sync-failed" "line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name) code=$($_.Exception.HResult)" } catch { Write-Warning "Notification unavailable" }
+            try { Confirm-GuardFailure $cfg "sync-failed" "line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name) code=$($_.Exception.HResult)" } catch { Write-Warning "Notification unavailable" }
             throw
         }
         Write-GuardLog "sync-ok"
     }
     "monitor" {
         try { Test-GuardHealth $cfg } catch {
-            try { Send-HealthAlert $cfg "monitor-failed" "line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name)" } catch { Write-Warning "Notification unavailable" }
+            try { Confirm-GuardFailure $cfg "monitor-failed" "line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name)" } catch { Write-Warning "Notification unavailable" }
             throw
         }
     }
