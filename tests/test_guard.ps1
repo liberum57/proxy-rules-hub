@@ -122,6 +122,54 @@ if ($TaskArguments -ne ('-NoProfile -NonInteractive -WindowStyle Hidden -Executi
     throw "Untrusted task arguments"
 }
 
+# Staleness alone gets a bounded grace period, never an actual fault.
+$now = [datetime]"2026-01-02T12:00:00Z"
+$old = $now.AddHours(-8)
+$wake = $now.AddSeconds(-9)
+foreach ($row in @(
+    @("Ready",0,$old,$wake,"wake-grace"),
+    @("Ready",0,$old,$now.AddMinutes(-10),"sync-overdue"),
+    @("Ready",0,$old,$null,"sync-overdue"),
+    @("Ready",0,$old,$now.AddSeconds(1),"sync-overdue"),
+    @("Ready",0,$now,$wake,"healthy"),
+    @("Ready",1,$old,$wake,"sync-failed"),
+    @("Disabled",0,$old,$wake,"task-disabled"),
+    @($null,0,$old,$wake,"task-missing"),
+    @("Running",267009,$old,$wake,"pending")
+)) {
+    $actual = Get-SyncHealth $row[0] $row[1] $row[2] $now $row[3]
+    if ($actual -ne $row[4]) { throw "Expected $($row[4]), got $actual" }
+}
+$time = [DateTimeOffset]::UtcNow
+$sent = "$($time.ToString('o')) sent sync-failed"
+if (!(Test-RepeatAlert @($sent) 'sync-failed' $time.AddMinutes(5))) { throw "Retry spam" }
+if (Test-RepeatAlert @($sent) 'sync-failed' $time.AddMinutes(15)) { throw "Missed reminder" }
+if (Test-RepeatAlert @($sent) 'task-disabled' $time) { throw "Suppressed new fault" }
+if (Test-RepeatAlert @("T sync-ok",$sent) 'sync-failed' $time) { throw "Missed recurrence" }
+
+# Simulate wake with a stale successful run, including concurrent real risks.
+function Get-ScheduledTask { [pscustomobject]@{State="Ready"} }
+function Get-ScheduledTaskInfo { [pscustomobject]@{LastTaskResult=0;LastRunTime=(Get-Date).AddHours(-8)} }
+function Get-WinEvent($FilterHashtable) {
+    if ($FilterHashtable.Id -eq 1) { [pscustomobject]@{TimeCreated=(Get-Date).AddSeconds(-9)} }
+    else { [pscustomobject]@{Properties=@([pscustomobject]@{Value="Mihomo"})} }
+}
+function Get-NetFirewallProfile { [pscustomobject]@{Enabled=$script:fw} }
+function Get-NetIPInterface { if ($script:tun) { "connected" } }
+function Get-Process { "browser" }
+function Write-GuardLog($Event) { $script:events += $Event }
+function Read-GuardLog {}
+function Send-GuardWarning($Cfg,$Message) { $script:events += $Message; return $true }
+$script:fw = $script:tun = $true
+$script:events = @()
+Test-GuardHealth $cfg
+if (($script:events -join ',') -ne 'monitor wake-grace') { throw "False alarm after wake: $script:events" }
+$script:fw = $script:tun = $false
+Test-GuardHealth $cfg
+if ($script:events -notcontains 'sent firewall-unavailable' -or $script:events -notcontains 'browser-tun-disconnected') {
+    throw "Wake grace hid real risk"
+}
+
 # Exercise the real ACL validator with in-memory Windows security descriptors.
 $TrustedSids = @("S-1-5-18", "S-1-5-32-544")
 $script:dir = $true

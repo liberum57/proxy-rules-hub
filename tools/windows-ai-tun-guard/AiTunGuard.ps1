@@ -335,25 +335,100 @@ function Send-GuardWarning($Cfg, [string]$Message) {
         $key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
         if ((Get-ItemPropertyValue -LiteralPath $key -Name ProfileImagePath) -ne $profilePath) { continue }
         & (Join-Path ([Environment]::SystemDirectory) "msg.exe") $session.SessionId /time:45 $Message | Out-Null
+        if ($LASTEXITCODE -eq 0) { $true }
     }
+}
+
+function Read-GuardLog {
+    $path = Join-Path $InstallDir "guard.log"
+    if (Test-Path -LiteralPath $path) {
+        Assert-ProtectedPath $path $false
+        Get-Content -LiteralPath $path -Encoding UTF8 -Tail 499
+    }
+}
+
+# All writers hold the existing operation lock. Never log paths, addresses or raw exceptions.
+function Write-GuardLog([string]$Event) {
+    try {
+        $lines = @(Read-GuardLog) + @("$([DateTime]::UtcNow.ToString('o')) $Event")
+        Write-GuardFile (Join-Path $InstallDir "guard.log") ([Text.Encoding]::UTF8.GetBytes(($lines -join [Environment]::NewLine)))
+    } catch { Write-Warning "Guard log unavailable" }
+}
+
+function Test-RepeatAlert($Lines, $Reason, $Now) {
+    foreach ($line in $Lines) {
+        if ($line -match '^\S+ monitor (healthy|wake-grace|pending)$' -and $Reason -ne 'sync-failed') { return $false }
+        if ($line -match '^\S+ sync-ok$' -and $Reason -eq 'sync-failed') { return $false }
+        if ($line -match '^(\S+) sent (\S+)$' -and $Matches[2] -eq $Reason) {
+            $age = $Now - [DateTimeOffset]::Parse($Matches[1])
+            return $age.TotalMinutes -ge 0 -and $age.TotalMinutes -lt 15
+        }
+    }
+    return $false
+}
+
+function Send-HealthAlert($Cfg, $Reason, $Detail) {
+    $repeat = $false
+    try {
+        $lines = @(Read-GuardLog)
+        [array]::Reverse($lines)
+        $repeat = Test-RepeatAlert $lines $Reason ([DateTimeOffset]::UtcNow)
+    } catch { $repeat = $false }
+    Write-GuardLog "alert $Reason $Detail"
+    if ($repeat) { Write-GuardLog "repeat $Reason"; return }
+    if (Send-GuardWarning $Cfg (Get-GuardWarning $true $false $false $false)) {
+        Write-GuardLog "sent $Reason"
+    }
+}
+
+function Get-SyncHealth($State, $Result, $LastRun, $Now, $Wake) {
+    if (!$State) { return "task-missing" }
+    if ($State -eq "Disabled") { return "task-disabled" }
+    if ($State -eq "Running" -or $Result -eq 267011) { return "pending" }
+    if ($Result -ne 0) { return "sync-failed" }
+    if ($LastRun -ge $Now.AddHours(-2)) { return "healthy" }
+    if ($Wake -and $Wake -gt $LastRun -and $Wake -le $Now -and $Wake -gt $Now.AddMinutes(-10)) {
+        return "wake-grace"
+    }
+    return "sync-overdue"
 }
 
 function Test-GuardHealth($Cfg) {
     $sync = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction SilentlyContinue
-    $failed = !$sync -or $sync.State -eq "Disabled"
-    if (!$failed) {
-        $info = $sync | Get-ScheduledTaskInfo -ErrorAction Stop
-        # Ignore a new task until its first scheduled start, and an in-progress update.
-        $failed = $sync.State -ne "Running" -and $info.LastTaskResult -notin @(0, 267011)
-        if ($info.LastTaskResult -eq 0 -and $info.LastRunTime -lt (Get-Date).AddHours(-2)) { $failed = $true }
+    $state = $result = $last = $wake = $null
+    if ($sync) {
+        $state = $sync.State
+        if ($state -ne "Disabled") {
+            $info = $sync | Get-ScheduledTaskInfo -ErrorAction Stop
+            $result = $info.LastTaskResult
+            $last = $info.LastRunTime
+        }
     }
-    $failed = $failed -or @(Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $_.Enabled -ne "True" }).Count -gt 0
+    $now = Get-Date
+    if ($last -and $last -lt $now.AddHours(-2)) {
+        $event = Get-WinEvent -FilterHashtable @{LogName="System"; ProviderName="Microsoft-Windows-Power-Troubleshooter";
+            Id=1; StartTime=$now.AddMinutes(-10)} -MaxEvents 1 -ErrorAction SilentlyContinue
+        if ($event) { $wake = $event.TimeCreated }
+    }
+    $health = Get-SyncHealth $state $result $last $now $wake
+    $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
+    if (!$profiles.Count -or @($profiles | Where-Object { $_.Enabled -ne "True" }).Count) {
+        Send-HealthAlert $Cfg "firewall-unavailable" "sync=$health"
+    } elseif ($health -in @("healthy","pending","wake-grace")) {
+        Write-GuardLog "monitor $health"
+    } else {
+        Send-HealthAlert $Cfg $health "result=$result"
+    }
     $recent = Get-WinEvent -FilterHashtable @{LogName="Microsoft-Windows-NetworkProfile/Operational";
         Id=10001;StartTime=(Get-Date).AddSeconds(-40)} -ErrorAction SilentlyContinue |
         Where-Object { $_.Properties[0].Value -eq "Mihomo" } | Select-Object -First 1
     $connected = @(Get-NetIPInterface -InterfaceAlias "Mihomo" -ConnectionState Connected -ErrorAction SilentlyContinue).Count -gt 0
     $browsers = @(Get-Process -Name chrome,msedge -ErrorAction SilentlyContinue).Count -gt 0
-    Send-GuardWarning $Cfg (Get-GuardWarning $failed ([bool]$recent) $connected $browsers)
+    $warning = Get-GuardWarning $false ([bool]$recent) $connected $browsers
+    if ($warning) {
+        Write-GuardLog "browser-tun-disconnected"
+        Send-GuardWarning $Cfg $warning | Out-Null
+    }
 }
 
 function Stop-GuardTasks {
@@ -386,6 +461,15 @@ function Register-AutoSyncTask {
     $triggerAppx.Subscription = "<QueryList><Query Id='0' Path='Microsoft-Windows-AppXDeploymentServer/Operational'><Select Path='Microsoft-Windows-AppXDeploymentServer/Operational'>*[System[(EventID=400)]]</Select></Query></QueryList>"
     $triggerAppx.Delay = "PT2S"
 
+    $resume = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
+    $resume.Enabled = $true
+    $resume.Subscription = "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]</Select></Query></QueryList>"
+    $resume.Delay = "PT15S"
+    $recheck = New-CimInstance -CimClass $cimTriggerClass -ClientOnly
+    $recheck.Enabled = $true
+    $recheck.Subscription = $resume.Subscription
+    $recheck.Delay = "PT10M5S"
+
     # 3) Hourly sync and active verification
     $triggerHourly = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionInterval (New-TimeSpan -Hours 1)
 
@@ -401,10 +485,10 @@ function Register-AutoSyncTask {
     Register-ScheduledTask `
         -TaskName $TaskName `
         -Action $taskAction `
-        -Trigger @($triggerLogon, $triggerAppx, $triggerHourly) `
+        -Trigger @($triggerLogon, $triggerAppx, $triggerHourly, $resume) `
         -Principal $principal `
         -Settings $settings `
-        -Description "Auto-sync AI-TUN-Guard Windows Firewall rules (AtLogOn + MSIX Update Event 400 + Hourly Diff Check)." `
+        -Description "Auto-sync AI-TUN-Guard Windows Firewall rules (AtLogOn + Resume + MSIX Update Event 400 + Hourly Diff Check)." `
         -Force | Out-Null
 
     # No polling daemon. Debounce short reconnects and periodically check the sync job.
@@ -414,7 +498,7 @@ function Register-AutoSyncTask {
     $disconnect.Subscription = "<QueryList><Query Id='0' Path='Microsoft-Windows-NetworkProfile/Operational'><Select Path='Microsoft-Windows-NetworkProfile/Operational'>*[System[EventID=10001] and EventData[Data[@Name='Name']='Mihomo']]</Select></Query></QueryList>"
     $disconnect.Delay = "PT8S"
     $audit = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(30) -RepetitionInterval (New-TimeSpan -Hours 1)
-    Register-ScheduledTask -TaskName $MonitorName -Action $monitor -Trigger @($disconnect, $audit) -Settings $settings -Principal $principal -Force | Out-Null
+    Register-ScheduledTask -TaskName $MonitorName -Action $monitor -Trigger @($disconnect, $audit, $recheck) -Settings $settings -Principal $principal -Force | Out-Null
 }
 
 function Get-ProtectionPriority([string]$Path) {
@@ -572,7 +656,7 @@ function Sync-FirewallRules($Cfg, [bool]$RegisterTask, [bool]$VerifyOnly = $fals
         Write-Info "[OK] Sync complete: Total=$($desiredByPath.Count) (Added=$added, Reenabled=$reenabled, Removed=$removed) in group '$FirewallGroup'."
     }
     if ($RegisterTask) {
-        Write-Info "[OK] Scheduled task '$TaskName' registered (AtLogOn + MSIX Event 400 + Hourly Diff Check)."
+        Write-Info "[OK] Scheduled task '$TaskName' registered (AtLogOn + Resume + MSIX Event 400 + Hourly Diff Check)."
     }
 }
 
@@ -609,7 +693,7 @@ function Uninstall-Guard {
 
     if (Test-Path -LiteralPath $InstallDir) {
         Assert-ProtectedPath $InstallDir $true
-        foreach ($file in @($InstalledConfig, $InstalledScript, "$InstalledConfig.previous", "$InstalledScript.previous")) {
+        foreach ($file in @($InstalledConfig, $InstalledScript, "$InstalledConfig.previous", "$InstalledScript.previous", (Join-Path $InstallDir "guard.log"))) {
             if (Test-Path -LiteralPath $file) {
                 Assert-ProtectedPath $file $false
                 Remove-Item -LiteralPath $file -Force -ErrorAction Stop
@@ -642,6 +726,13 @@ function Test-GuardInstallation {
         @($monitor.Actions).Count -ne 1 -or $monitor.Actions[0].Execute -ne $PowerShellExe -or
         $monitor.Actions[0].Arguments -ne $MonitorArguments -or $monitor.Actions[0].WorkingDirectory -ne $InstallDir) {
         throw "Unexpected monitor task settings."
+    }
+    foreach ($pair in @(@($task,"PT15S"), @($monitor,"PT10M5S"))) {
+        $resume = @($pair[0].Triggers | Where-Object {
+            $_.CimClass.CimClassName -eq "MSFT_TaskEventTrigger" -and $_.Enabled -and
+            $_.Subscription -match "Microsoft-Windows-Power-Troubleshooter" -and $_.Delay -eq $pair[1]
+        })
+        if (!$resume.Count) { throw "Missing wake trigger. Re-run enable." }
     }
     if (@(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.Enabled -ne "True" }).Count) {
         throw "At least one firewall profile is disabled."
@@ -729,18 +820,23 @@ switch ($Action) {
         Register-AutoSyncTask
         Sync-FirewallRules -Cfg $cfg -RegisterTask $true
         Test-GuardInstallation
+        Write-GuardLog "sync-ok"
         Test-GuardHealth $cfg
     }
     "sync" {
         try {
             Sync-FirewallRules -Cfg $cfg -RegisterTask $false
         } catch {
-            try { Send-GuardWarning $cfg (Get-GuardWarning $true $false $false $false) } catch { Write-Warning "Notification unavailable" }
+            try { Send-HealthAlert $cfg "sync-failed" "line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name) code=$($_.Exception.HResult)" } catch { Write-Warning "Notification unavailable" }
             throw
         }
+        Write-GuardLog "sync-ok"
     }
     "monitor" {
-        Test-GuardHealth $cfg
+        try { Test-GuardHealth $cfg } catch {
+            try { Send-HealthAlert $cfg "monitor-failed" "line=$($_.InvocationInfo.ScriptLineNumber) type=$($_.Exception.GetType().Name)" } catch { Write-Warning "Notification unavailable" }
+            throw
+        }
     }
     "disable" {
         Disable-Guard
