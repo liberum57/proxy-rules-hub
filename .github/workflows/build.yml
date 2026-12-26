@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Stable job ID required by previously installed Verge sync clients.
   guard-tests:
     runs-on: windows-latest
     timeout-minutes: 15
@@ -23,9 +24,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Offline Guard ACL and firewall tests
-        shell: powershell
-        run: ./tests/test_guard.ps1
       - name: Offline Verge release checks
         shell: powershell
         run: ./tests/test_verge_release.ps1

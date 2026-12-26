@@ -45,4 +45,4 @@
    - Shadowrocket 的 IP / GEOIP 规则必须保留 `,no-resolve`，且保留 `[General]` 内的 `update-url`。Mihomo 的 `GEOIP,CN,DIRECT` 同样使用 `no-resolve`。
 4. **上游与兼容性约束**：
    - 上游规则源统一走活跃维护仓库并通过 `scripts/build.py` 顶部的 `JSDELIVR_HOST` 单源常量管理，禁止重新引入已归档停更的上游（如 `blackmatrix7/ios_rule_script`）。
-   - 保持零第三方依赖与 LF 换行符规范（遵守 `.gitattributes`），完整保留 `tools/windows-ai-tun-guard/`。
+   - 保持零第三方依赖与 LF 换行符规范（遵守 `.gitattributes`）。Windows 断线保护源码和测试已迁至 [AI-TUN-Guard](https://github.com/liberum57/AI-TUN-Guard)。保留原有 guard-tests 作业名供旧版同步工具核验，在本仓库仅运行 Windows 分流发布检查。

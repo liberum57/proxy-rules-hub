@@ -25,7 +25,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 2. 双击 `tools/Update-VergeScript.cmd`。需干净的 `main` 工作树、指定的 origin、Git、Node.js、GeoIP、GeoSite 和本机内核（可用 `MIHOMO_BIN` 指定）。工具拉取后先通过 GitHub 公开接口核对该提交的 `build.yml` 推送记录。只有工作流及 `build`、`guard-tests` 两项都成功才快进合并，再校验文件、节点策略和内核语法。无需令牌。CI 排队、失败或接口重试后仍不可用时，保留当前工作树与已安装脚本，稍后再试。本地验证与回滚不依赖该接口。
 3. 更新后在 Profiles（订阅）点击 Reactivate Profile（重新激活订阅），返回命令窗口按 Enter 核验。失败时有备份且文件未被再次改动才自动恢复磁盘副本，恢复后仍需再次激活并核对内核。核对前暂停敏感会话。直接运行 PS1 仅同步文件，便于 AI 按步骤操作。
 4. `tools/Rollback-VergeScript.cmd` 默认跳过撤销副本、失败副本、同内容及无标记的旧备份。保留最近 10 份，正式回滚要求文件可追溯到 main 历史。使用 `Test-VergeScriptSync.ps1 -ReferenceScript <已验证版本文件>` 核对旧版。
-5. [AI-TUN-Guard](tools/windows-ai-tun-guard/README.md) 单独安装。同步 JS 不会升级其受保护副本。它按程序路径和本地源地址保护，浏览器及其他程序代发流量不在承诺范围。关闭 TUN 前退出敏感会话。
+5. [AI-TUN-Guard](https://github.com/liberum57/AI-TUN-Guard#快速开始) 单独安装。同步 JS 不会升级其受保护副本。它按程序路径和本地源地址保护，浏览器及其他程序代发流量不在承诺范围。关闭 TUN 前退出敏感会话。
 
 核验工具 `tools/Test-VergeScriptSync.ps1` 会比对正在使用的 Geo 下载地址、更新周期和数据模式。GeoIP 或 GeoSite 文件超过 96 小时未修改时，默认用 Node.js 的内置 fetch（建议 Node.js 22 或更新版本）从脚本指定的 CDN 读取相应文件，在本机比较 SHA-256。内容相同就不报过期，无法联网时明确提示未核实。只读检查不覆盖数据库，不上传本机文件。加 `-Offline` 可跳过联网比较。
 
@@ -64,4 +64,4 @@ python -m unittest discover -s tests -v
 python scripts/check_public.py --staged
 ```
 
-向 `main` 推送或发起合并请求时，GitHub Actions 自动运行 `build` 和 `guard-tests`。测试使用真实 Mihomo 内核核对[域名样本](tests/service_domains.json)和自定义直连域名的路由及 DNS，并验证 Shadowrocket 配置、Windows 同步工具和 Guard。推送检查通过后，用 `tools/Update-VergeScript.cmd` 同步电脑端。各客户端按自身设置更新规则和数据库。
+向 `main` 推送或发起合并请求时，GitHub Actions 自动运行 `build` 和 `guard-tests`。测试使用真实 Mihomo 内核核对[域名样本](tests/service_domains.json)和自定义直连域名的路由及 DNS，并验证 Shadowrocket 配置、Windows 同步工具。guard-tests 沿用历史名称以兼容旧版同步工具，现仅执行 Windows 发布检查。Guard 自身的测试已迁至独立仓库。推送检查通过后，用 `tools/Update-VergeScript.cmd` 同步电脑端。各客户端按自身设置更新规则和数据库。
