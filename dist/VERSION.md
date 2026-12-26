@@ -2,12 +2,12 @@
 
 由 `scripts/build.py` 自动生成。用于核对 Windows（Clash Verge Rev）、Android（FlClash）与 iPhone（Shadowrocket）是否已更新并实际生效。
 
-- **共同规则源指纹（`source-version`）**：`445d2ef3`（来自 `custom.yaml`：直连 8 / 代理 10 / 屏蔽 0）
+- **共同规则源指纹（`source-version`）**：`fa239647`（来自 `custom.yaml`：直连 9 / 代理 10 / 屏蔽 0）
 
 | 客户端 | 产物文件 | `rules-version` | 运行态生效标记（客户端规则列表第 3 条） |
 | --- | --- | --- | --- |
-| Clash Verge Rev / FlClash | `dist/clash-verge/Script.js` | `ba2018346207` | `DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT` |
-| Shadowrocket | `dist/shadowrocket/rules.conf` | `76ff55067b4a` | `DOMAIN,ver-76ff5506.src-445d2ef3.rules.invalid,REJECT` |
+| Clash Verge Rev / FlClash | `dist/clash-verge/Script.js` | `77ad3c4bd708` | `DOMAIN,ver-77ad3c4b.src-fa239647.rules.invalid,REJECT` |
+| Shadowrocket | `dist/shadowrocket/rules.conf` | `4708628a8ca5` | `DOMAIN,ver-4708628a.src-fa239647.rules.invalid,REJECT` |
 
 ## 如何一眼确认已更新并生效
 

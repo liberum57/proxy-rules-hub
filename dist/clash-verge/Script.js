@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: ba2018346207 | source-version: 445d2ef3
-// active-marker: DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT
+// rules-version: 77ad3c4bd708 | source-version: fa239647
+// active-marker: DOMAIN,ver-77ad3c4b.src-fa239647.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "ba2018346207";
-const SOURCE_VERSION = "445d2ef3";
-const ACTIVE_MARKER = "ver-ba201834.src-445d2ef3.rules.invalid";
+const RULES_VERSION = "77ad3c4bd708";
+const SOURCE_VERSION = "fa239647";
+const ACTIVE_MARKER = "ver-77ad3c4b.src-fa239647.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -250,6 +250,10 @@ function personalConfig(nodes, isVerge, tunEnabled) {
       "https://223.5.5.5/dns-query#DIRECT",
       "https://1.12.12.12/dns-query#DIRECT"
     ],
+    "+.cable.auth.com": [
+      "https://223.5.5.5/dns-query#DIRECT",
+      "https://1.12.12.12/dns-query#DIRECT"
+    ],
     "geosite:private": [
       "system"
     ],
@@ -387,6 +391,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     "DOMAIN-SUFFIX,bytevcloudapi.com,real-ip",
     "DOMAIN-SUFFIX,bytevcloudvod.com,real-ip",
     "DOMAIN-SUFFIX,byteicdn.com,real-ip",
+    "DOMAIN-SUFFIX,cable.auth.com,real-ip",
     "DOMAIN-SUFFIX,openai.com,fake-ip",
     "DOMAIN-SUFFIX,chatgpt.com,fake-ip",
     "DOMAIN-SUFFIX,oaistatic.com,fake-ip",
@@ -443,7 +448,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT",
+    "DOMAIN,ver-77ad3c4b.src-fa239647.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamserver.net,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
@@ -472,7 +477,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT",
+    "DOMAIN,ver-77ad3c4b.src-fa239647.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamserver.net,PROXY",
@@ -501,6 +506,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     "DOMAIN-SUFFIX,bytevcloudapi.com,DIRECT",
     "DOMAIN-SUFFIX,bytevcloudvod.com,DIRECT",
     "DOMAIN-SUFFIX,byteicdn.com,DIRECT",
+    "DOMAIN-SUFFIX,cable.auth.com,DIRECT",
     "GEOSITE,private,DIRECT",
     "AND,((NETWORK,UDP),(DST-PORT,443),(GEOSITE,category-ai-!cn)),REJECT",
     "DOMAIN-SUFFIX,openai.com,PROXY",
