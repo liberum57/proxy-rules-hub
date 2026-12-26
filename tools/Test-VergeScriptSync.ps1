@@ -1,6 +1,8 @@
 ﻿# Check the installed Verge script and the production core without changing settings.
 param([switch]$FilesOnly, [string]$ReferenceScript = "", [switch]$Offline)
 
+# Mihomo omits unset options, so a missing property means "not set". Do not inherit the caller's strict mode.
+Set-StrictMode -Off
 $ErrorActionPreference = "Stop"
 $generated = Join-Path $PSScriptRoot "..\dist\clash-verge\Script.js"
 $vergeData = Join-Path $env:APPDATA "io.github.clash-verge-rev.clash-verge-rev"
