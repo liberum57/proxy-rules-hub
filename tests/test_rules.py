@@ -72,6 +72,33 @@ class CustomYamlParserTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 builder.parse_custom_yaml(str(p_conflict))
 
+    def test_overlapping_domains_fail_before_generation(self) -> None:
+        def parse(**lists):
+            path.write_text("\n".join(
+                f"{key}_domains:" + ("".join(f"\n  - {d}" for d in lists[key]) if key in lists else " []")
+                for key in ("direct", "proxy", "reject")), "utf8")
+            return builder.parse_custom_yaml(path)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "custom.yaml"
+            for bad, message in [
+                (dict(direct=["cdn.a.test"], proxy=["a.test"]), "never applies"),
+                (dict(direct=["cdn.a.test"], reject=["a.test"]), "never applies"),
+                (dict(proxy=["cdn.a.test"], reject=["a.test"]), "never applies"),
+                (dict(direct=["a.test"], reject=["a.test"]), "never applies"),
+                (dict(direct=["api.openai.com"]), "protected AI domain"),
+                (dict(direct=["claude.ai"]), "protected AI domain"),
+                (dict(direct=["googleapis.com"]), "protected AI domain"),
+            ]:
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                    parse(**bad)
+            # A narrower exception with higher priority is valid, and only whole labels overlap.
+            for good in (dict(direct=["a.test"], proxy=["sub.a.test"], reject=["ads.a.test"]),
+                         dict(direct=["xa.test"], proxy=["a.test"]),
+                         dict(direct=["myopenai.com"], proxy=["api.openai.com"], reject=["ads.openai.com"])):
+                with self.subTest(good=good):
+                    parse(**good)
+
     def test_reject_domains_wired_to_dns_and_route_layers(self) -> None:
         cfg = {
             "direct_domains": ["captive.apple.com"],

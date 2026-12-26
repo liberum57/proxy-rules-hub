@@ -53,9 +53,9 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 
 ## 构建与测试
 
-日常只编辑 `custom.yaml`。三个分类各写一次，空列表显式写 `[]`。添加域名时去掉 `[]`，另起一行写 `  - example.com`。构建会拒绝缺失或重复分类、空域名、超长域名和跨分类冲突。
+日常只编辑 `custom.yaml`。三个分类各写一次，空列表显式写 `[]`。添加域名时去掉 `[]`，另起一行写 `  - example.com`。构建会拒绝缺失或重复分类、空域名、超长域名和跨分类冲突。被更高优先级父域名覆盖而永不生效的条目，以及会绕过 AI 保护的直连域名，同样报错。
 
-使用 GitHub noreply 提交身份。首次克隆后用 `git config --local core.hooksPath .githooks` 启用两个本地钩子。提交前扫描隐私，推送到 `main` 前在临时目录重建待推提交，逐字节核对产物、检查 JS 并运行含真实 Mihomo 的离线测试。缺少依赖或验证失败会停止推送。手机直接读取 `main`，不会等待远端 CI。
+使用 GitHub noreply 提交身份。首次克隆后用 `git config --local core.hooksPath .githooks` 启用两个本地钩子。提交前扫描隐私，推送到 `main` 前再扫描待推提交的内容、身份和提交信息，并在临时目录重建该提交，逐字节核对产物、检查 JS 并运行含真实 Mihomo 的离线测试。同时下载公开规则列表核对 iPhone 分流，列表暂时无法下载时只提示，不阻止推送。缺少依赖或验证失败会停止推送。手机直接读取 `main`，不会等待远端 CI。
 
 ```powershell
 python -W error scripts/build.py
@@ -64,4 +64,4 @@ python -m unittest discover -s tests -v
 python scripts/check_public.py --staged
 ```
 
-向 `main` 推送或发起合并请求时，GitHub Actions 自动运行 `build` 和 `guard-tests`。测试使用真实 Mihomo 内核核对[域名样本](tests/service_domains.json)和自定义直连域名的路由及 DNS，并验证 Shadowrocket 配置、Windows 同步工具。guard-tests 沿用历史名称以兼容旧版同步工具，现仅执行 Windows 发布检查。Guard 自身的测试已迁至独立仓库。推送检查通过后，用 `tools/Update-VergeScript.cmd` 同步电脑端。各客户端按自身设置更新规则和数据库。
+向 `main` 推送或发起合并请求时，GitHub Actions 自动运行 `build` 和 `guard-tests`。测试使用真实 Mihomo 内核核对[域名样本](tests/service_domains.json)和自定义直连域名的路由及 DNS，用实际规则列表模拟 Shadowrocket 的域名匹配，并验证 Windows 同步工具。guard-tests 沿用历史名称以兼容旧版同步工具，现仅执行 Windows 发布检查。Guard 自身的测试已迁至独立仓库。推送检查通过后，用 `tools/Update-VergeScript.cmd` 同步电脑端。CI 下载内核、Geo 或规则列表时，若多镜像重试后仍连不上，只留下警告并跳过相应测试，不会判为失败或发送失败邮件。校验值不符、文件缺失或分流结果错误仍会失败。推送前的本地测试始终要求真实 Mihomo。各客户端按自身设置更新规则和数据库。

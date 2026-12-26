@@ -7,5 +7,7 @@ fi
 while read -r local_ref oid remote_ref old_oid; do
     [ "$remote_ref" = refs/heads/main ] || continue
     [ "$local_ref" != "(delete)" ] || continue
+    # CI repeats this scan, but phones read main without waiting for CI.
+    "$py" -B scripts/check_public.py --base "$old_oid" --head "$oid" </dev/null
     "$py" -B scripts/check_push.py "$oid" </dev/null
 done

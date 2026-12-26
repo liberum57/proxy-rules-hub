@@ -212,20 +212,30 @@ def parse_custom_yaml(path):
             raise ValueError(f"Missing category in custom.yaml: {key}")
         if not domains and not explicit_empty[key]:
             raise ValueError(f"Empty category in custom.yaml: use {key}: []")
-    # Detect cross-list domain conflicts (e.g. same domain in both direct_domains and proxy_domains)
-    lists = [
-        ("direct_domains", set(cfg["direct_domains"])),
-        ("proxy_domains", set(cfg["proxy_domains"])),
-        ("reject_domains", set(cfg["reject_domains"])),
-    ]
-    for i in range(len(lists)):
-        for j in range(i + 1, len(lists)):
-            overlap = sorted(lists[i][1] & lists[j][1])
-            if overlap:
-                raise ValueError(
-                    f"Conflicting domain(s) in both {lists[i][0]} and {lists[j][0]}: {', '.join(overlap)}"
-                )
+    check_domain_conflicts(cfg)
     return cfg
+
+
+def covering_suffix(domain, suffixes):
+    """Return the entry equal to domain or one of its parents, if any."""
+    labels = domain.split(".")
+    return next((s for s in (".".join(labels[i:]) for i in range(len(labels))) if s in suffixes), None)
+
+
+def check_domain_conflicts(cfg):
+    """Reject entries that can never match, and direct entries that would bypass the AI pins."""
+    order = ("reject_domains", "proxy_domains", "direct_domains")
+    for i, higher in enumerate(order):
+        for lower in order[i + 1:]:
+            for domain in cfg[lower]:
+                parent = covering_suffix(domain, cfg[higher])
+                if parent:
+                    raise ValueError(f"{lower}: {domain} never applies, {higher}: {parent} has priority")
+    for domain in cfg["direct_domains"]:
+        pin = covering_suffix(domain, AI_SUFFIXES) or next(
+            (s for s in AI_SUFFIXES if covering_suffix(s, [domain])), None)
+        if pin:
+            raise ValueError(f"direct_domains: {domain} would bypass the protected AI domain {pin}")
 
 
 def split_direct_domains(cfg):

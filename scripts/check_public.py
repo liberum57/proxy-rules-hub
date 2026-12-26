@@ -15,13 +15,15 @@ RULES = {
 }
 EMAIL = re.compile(r"(?i)(?<![\w.+-])[\w.+-]+@(?:[a-z0-9-]+\.)+[a-z]{2,}\b")
 NOREPLY = re.compile(r"(?i)[a-z0-9_+\[\]-]+@users\.noreply\.github\.com")
+# Public address in the co-author trailer. It is not accepted as a commit identity.
+TRAILER = "noreply@anthropic.com"
 ASSET = re.compile(r"(?:apple|microsoft|steam|category-games)@cn\.(?:list|srs)")
 
 
 def findings(text):
     issues = {label for label, pattern in RULES.items() if pattern.search(text)}
     for address in EMAIL.findall(text):
-        if not (NOREPLY.fullmatch(address) or ASSET.fullmatch(address)):
+        if not (NOREPLY.fullmatch(address) or ASSET.fullmatch(address) or address.lower() == TRAILER):
             issues.add("personal email")
     return issues
 
@@ -30,7 +32,7 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def scan(staged=False, base=None):
+def scan(staged=False, base=None, head="HEAD"):
     errors = set()
     seen = set()
     if staged:
@@ -39,11 +41,11 @@ def scan(staged=False, base=None):
             if not NOREPLY.fullmatch(git("var", role).decode().split("<")[-1].split(">")[0]):
                 errors.add("Set the GitHub noreply commit identity")
     else:
-        target = "HEAD"
+        target = head
         if base and re.fullmatch(r"[a-f0-9]{40}", base) and base != "0" * 40:
             if subprocess.run(["git", "cat-file", "-e", base], stderr=subprocess.DEVNULL).returncode == 0:
-                target = base + "..HEAD"
-        refs = git("rev-list", target).decode().splitlines() or ["HEAD"]
+                target = f"{base}..{head}"
+        refs = git("rev-list", target).decode().splitlines() or [head]
     for ref in refs:
         if not staged:
             author, committer, message = git("show", "-s", "--format=%ae%n%ce%n%B", ref).decode("utf8").split("\n", 2)
@@ -78,6 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--staged", action="store_true")
     parser.add_argument("--base")
+    parser.add_argument("--head", default="HEAD")
     matches = scan(**vars(parser.parse_args()))
     if matches:
         print("\n".join(sorted(matches)), file=sys.stderr)
