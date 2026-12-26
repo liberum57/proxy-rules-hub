@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: 8991f33bf390 | source-version: 6fc0ed6d
-// active-marker: DOMAIN,ver-8991f33b.src-6fc0ed6d.rules.invalid,REJECT
+// rules-version: 019ca0456871 | source-version: 445d2ef3
+// active-marker: DOMAIN,ver-019ca045.src-445d2ef3.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "8991f33bf390";
-const SOURCE_VERSION = "6fc0ed6d";
-const ACTIVE_MARKER = "ver-8991f33b.src-6fc0ed6d.rules.invalid";
+const RULES_VERSION = "019ca0456871";
+const SOURCE_VERSION = "445d2ef3";
+const ACTIVE_MARKER = "ver-019ca045.src-445d2ef3.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -183,6 +183,10 @@ function personalConfig(nodes, isVerge, tunEnabled) {
   config["allow-lan"] = false;
   let policies = {
     "+.ms": [
+      "https://1.1.1.1/dns-query#PROXY",
+      "https://8.8.8.8/dns-query#PROXY"
+    ],
+    "+.steamserver.net": [
       "https://1.1.1.1/dns-query#PROXY",
       "https://8.8.8.8/dns-query#PROXY"
     ],
@@ -366,6 +370,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     "fake-ip-filter-mode": "rule",
     "fake-ip-filter": [
     "DOMAIN-SUFFIX,ms,fake-ip",
+    "DOMAIN-SUFFIX,steamserver.net,fake-ip",
     "DOMAIN-SUFFIX,steamusercontent.com,fake-ip",
     "DOMAIN-SUFFIX,guzzoni.apple.com,fake-ip",
     "DOMAIN-SUFFIX,configuration.ls.apple.com,fake-ip",
@@ -438,8 +443,9 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-8991f33b.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-019ca045.src-445d2ef3.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
+    "DOMAIN-SUFFIX,steamserver.net,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,REJECT",
     "DOMAIN-SUFFIX,configuration.ls.apple.com,REJECT",
@@ -466,9 +472,11 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-8991f33b.src-6fc0ed6d.rules.invalid,REJECT",
+    "DOMAIN,ver-019ca045.src-445d2ef3.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
+    "DOMAIN-SUFFIX,steamserver.net,PROXY",
+    "DOMAIN-SUFFIX,steamserver.net,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,PROXY",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
     "DOMAIN-SUFFIX,guzzoni.apple.com,PROXY",

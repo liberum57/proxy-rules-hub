@@ -24,6 +24,7 @@ direct_domains:
 # 强制走代理的域名后缀（优先级高于 @cn 与 geosite:cn，可覆盖上游误伤且不进入 UDP 443 误杀黑名单）
 proxy_domains:
   - ms
+  - steamserver.net
   - steamusercontent.com
   - guzzoni.apple.com
   - configuration.ls.apple.com
