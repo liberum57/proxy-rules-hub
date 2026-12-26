@@ -14,7 +14,7 @@ if os.environ.get("REQUIRE_SHADOWROCKET_TESTS") == "1" and not HAS_LISTS:
 
 
 class DomainList:
-    """Domain entries only. URL and IP entries cannot match a bare HTTPS host name."""
+    """Domain entries only. Regex, URL and IP entries are ignored, so no sample may depend on them."""
 
     def __init__(self, text, domain_set=False):
         self.exact, self.suffixes, self.keywords = set(), set(), []

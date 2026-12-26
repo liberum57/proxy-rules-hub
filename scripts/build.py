@@ -51,7 +51,7 @@ SHADOWROCKET_RULES_URLS = {
     "steam_cn": jsd("MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/steam@cn.list"),
     "microsoft_cn": jsd("MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/microsoft@cn.list"),
     "apple_cn": jsd("MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/apple@cn.list"),
-    "ai": jsd("Repcz/Tool@X/Surge/Rules/AI.list"),
+    "ai": jsd("MetaCubeX/meta-rules-dat@meta/geo/geosite/classical/category-ai-!cn.list"),
     "gfw": jsd("Loyalsoldier/surge-rules@release/ruleset/gfw.txt"),
     "proxy_domain_set": jsd("Loyalsoldier/surge-rules@release/proxy.txt"),
     "direct_domain_set": jsd("Loyalsoldier/surge-rules@release/direct.txt"),
