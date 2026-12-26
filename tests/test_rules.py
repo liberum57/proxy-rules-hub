@@ -122,6 +122,22 @@ class CustomYamlParserTests(unittest.TestCase):
         self.assertIn(builder.source_version(empty_cfg), manifest)
 
 
+class TemplateTests(unittest.TestCase):
+    def test_slots_must_match_values_exactly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "t.js"
+            path.write_text("a(__A__); b(__B_C__); x.__proto__;", "utf8")
+            # Inserted text is not scanned again.
+            self.assertEqual(builder.render_template(path, {"A": "__B_C__", "B_C": r"\1"}),
+                             r"a(__B_C__); b(\1); x.__proto__;")
+            for values in ({"A": "1"}, {"A": "1", "B_C": "2", "D": "3"}):
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    builder.render_template(path, values)
+            path.write_text("__A__ __A__", "utf8")
+            with self.assertRaises(ValueError):
+                builder.render_template(path, {"A": "1"})
+
+
 class GeneratedDistRegressionTests(unittest.TestCase):
     def test_domain_samples_cover_ai_pins(self):
         services = json.loads((ROOT / "tests/service_domains.json").read_text("utf8"))

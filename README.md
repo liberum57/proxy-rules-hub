@@ -27,7 +27,7 @@ Windows Clash Verge Rev 与 Android FlClash 共用一份脚本，iPhone Shadowro
 4. `tools/Rollback-VergeScript.cmd` 默认跳过撤销副本、失败副本、同内容及无标记的旧备份。保留最近 10 份，正式回滚要求文件可追溯到 main 历史。使用 `Test-VergeScriptSync.ps1 -ReferenceScript <已验证版本文件>` 核对旧版。
 5. [AI-TUN-Guard](https://github.com/liberum57/AI-TUN-Guard#快速开始) 单独安装。同步 JS 不会升级其受保护副本。它按程序路径和本地源地址保护，浏览器及其他程序代发流量不在承诺范围。关闭 TUN 前退出敏感会话。
 
-核验工具 `tools/Test-VergeScriptSync.ps1` 会比对正在使用的 Geo 下载地址、更新周期和数据模式。GeoIP 或 GeoSite 文件超过 96 小时未修改时，默认用 Node.js 的内置 fetch（建议 Node.js 22 或更新版本）从脚本指定的 CDN 读取相应文件，在本机比较 SHA-256。内容相同就不报过期，无法联网时明确提示未核实。只读检查不覆盖数据库，不上传本机文件。加 `-Offline` 可跳过联网比较。
+核验工具 `tools/Test-VergeScriptSync.ps1` 会比对正在使用的 Geo 下载地址、更新周期和数据模式。GeoIP 或 GeoSite 文件超过 96 小时未修改时，默认用 Node.js 的内置 fetch（建议 Node.js 22 或更新版本）从脚本指定的 CDN 读取相应文件，在本机比较 SHA-256。内容相同就不报过期，无法联网时明确提示未核实。只读检查不覆盖数据库，不上传本机文件。加 `-Offline` 可跳过联网比较。工具还会显示当前订阅中有多少节点跳过了证书校验，只报数量，不输出节点名称和地址。
 
 ## Android · FlClash
 

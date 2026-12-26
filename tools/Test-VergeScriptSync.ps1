@@ -125,6 +125,9 @@ if ($expected.mode -eq "daily") {
     if ($selected -eq "REJECT") { Write-Warning "PROXY blocked. Choose your fixed node." }
     elseif ($proxies.$selected.type -in @("Fallback","URLTest")) { Write-Warning "Optional automatic group selected." }
     else { "PROXY uses an individual node." }
+    if ($expected.nodes) {
+        "Certificate checks skipped by subscription: $($expected.nodes.unverified) of $($expected.nodes.total) nodes."
+    }
     foreach ($name in @("geoip", "geosite")) {
         switch ($expected.geo.$name) {
             "recent" { }

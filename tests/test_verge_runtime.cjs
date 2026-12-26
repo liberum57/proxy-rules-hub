@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const {checkRuntime, checkGeo} = require("../tools/verge-runtime.cjs");
+const {checkRuntime, checkGeo, countNodes} = require("../tools/verge-runtime.cjs");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -45,6 +45,12 @@ for (const drift of [
   daily.replace("- MATCH,PROXY", "- MATCH,DIRECT"),
   empty.replace("rcode://success", "system"),
 ]) assert.throws(() => checkRuntime(script, drift));
+
+const nodes = "proxies:\n- name: a\n  skip-cert-verify: true\n  alpn:\n  - h3\n  plugin-opts:\n    skip-cert-verify: true\n" +
+  "- skip-cert-verify: true\n  name: b\n- name: c\n  skip-cert-verify: false\n- name: d\nrules:\n- MATCH,PROXY\n";
+assert.deepEqual(countNodes(nodes), {total: 4, unverified: 2});
+assert.deepEqual(countNodes(nodes.replace(/^(?=[ -])/gm, "  ").replaceAll("\n", "\r\n")), {total: 4, unverified: 2});
+assert.equal(countNodes("proxies: []\n"), null);
 
 async function testGeo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verge-check-"));

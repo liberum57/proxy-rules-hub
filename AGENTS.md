@@ -37,7 +37,8 @@
 1. **严禁泄露敏感配置与个人隐私（公开仓库红线）**：**严禁写入任何节点密码、UUID、机场订阅链接、私钥、GitHub PAT、真实个人邮箱或私人/公司内网域名**；提交统一使用 GitHub `noreply` 邮箱（CI 内置凭据与个人邮箱扫描）。未经用户明确确认，不引入第三方中转服务。
 2. **单一编辑源原则**：
    - 日常增删直连/代理/屏蔽域名，**只改 `custom.yaml`**，不要手动直接改 `dist/` 下的生成文件。
-   - 改动 `custom.yaml` 或 `scripts/build.py` 后，必须重新运行 `python -W error scripts/build.py` 同步生成 `dist/`，并通过全部回归测试（CI 强制检查 `dist/` 与源码一致）。
+   - Verge / FlClash 的脚本逻辑在 `scripts/verge-script.template.js` 中修改，`__NAME__` 占位由 `scripts/build.py` 填入。
+   - 改动 `custom.yaml`、`scripts/build.py` 或模板后，必须重新运行 `python -W error scripts/build.py` 同步生成 `dist/`，并通过全部回归测试（CI 强制检查 `dist/` 与源码一致）。
 3. **DNS 与 IPv6 分流约束**：
    - 全端坚持纯 IP 加密 DoH（`223.5.5.5` / `1.12.12.12` / `1.1.1.1` / `8.8.8.8`），禁止引入需要域名引导解析的 DoH 域名导致死锁或泄露。
    - 保持 `custom.yaml` 优先级最高（`reject > proxy > direct` 且位于 `@cn` 之前）。

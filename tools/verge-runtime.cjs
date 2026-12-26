@@ -112,6 +112,23 @@ function checkRuntime(script, yaml) {
   throw new Error("Runtime rules match neither the daily nor the empty-subscription policy");
 }
 
+// Informational count only. Never return node names or fields, and never fail on an unknown layout.
+function countNodes(yaml) {
+  try {
+    const lines = block(yaml.replace(/\r\n/g, "\n"), "proxies");
+    const start = /^ *- /.exec(lines[0])[0];
+    let total = 0;
+    const unverified = new Set();
+    for (const line of lines) {
+      if (line.startsWith(start)) total++;
+      if (/^[ -]*skip-cert-verify: true$/.test(line)) unverified.add(total);
+    }
+    return {total, unverified: unverified.size};
+  } catch {
+    return null;
+  }
+}
+
 // Only compare stale databases against the verified script's public URLs.
 // Never send local bytes, follow redirects, write files or block activation on network failure.
 async function checkGeo(file, url, offline, request = globalThis.fetch) {
@@ -149,7 +166,9 @@ async function checkGeo(file, url, offline, request = globalThis.fetch) {
 }
 
 async function main(scriptFile, runtimeFile, directory, option) {
-  const result = checkRuntime(fs.readFileSync(scriptFile, "utf8"), fs.readFileSync(runtimeFile, "utf8"));
+  const yaml = fs.readFileSync(runtimeFile, "utf8");
+  const result = checkRuntime(fs.readFileSync(scriptFile, "utf8"), yaml);
+  result.nodes = countNodes(yaml);
   if (directory && result.mode === "daily") {
     result.geo = Object.fromEntries(await Promise.all(["geoip", "geosite"].map(async name => [
       name, await checkGeo(path.join(directory, name + ".dat"), result.sources[name], option === "--offline"),
@@ -158,7 +177,7 @@ async function main(scriptFile, runtimeFile, directory, option) {
   process.stdout.write(JSON.stringify(result));
 }
 
-module.exports = {checkRuntime, checkGeo};
+module.exports = {checkRuntime, checkGeo, countNodes};
 if (require.main === module) {
   main(...process.argv.slice(2)).catch(error => {
     console.error(error.message);
