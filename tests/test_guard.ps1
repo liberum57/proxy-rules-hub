@@ -184,6 +184,26 @@ $script:case = "verify-bad"
 Confirm-GuardFailure $cfg "sync-failed" "test"
 if ($script:events -notcontains "sent sync-failed") { throw "Missed confirmed loss: $script:events" }
 
+# A newly registered task may not have run yet. Only a confirmed gap warrants an alert.
+function Get-ScheduledTask($TaskName) {
+    if ($TaskName -eq $WatchName) { return [pscustomobject]@{State="Running"} }
+    [pscustomobject]@{State="Ready"; Triggers=@([pscustomobject]@{
+        CimClass=[pscustomobject]@{CimClassName="MSFT_TaskTimeTrigger"}; Enabled=$true; StartBoundary=$script:firstStart
+    })}
+}
+function Get-ScheduledTaskInfo { [pscustomobject]@{LastTaskResult=267011;LastRunTime=[datetime]"1999-11-30"} }
+$script:firstStart = [datetime]::UtcNow.AddMinutes(10).ToString("o")
+$script:events = @()
+Test-GuardHealth $cfg
+if (($script:events -join ',') -ne 'monitor pending') { throw "Premature first-sync check" }
+$script:firstStart = [datetime]::UtcNow.AddMinutes(-16).ToString("o")
+$script:case = "current"
+Test-GuardHealth $cfg
+if ($script:events -notcontains "rules-verified sync-overdue" -or $script:events -match '^sent ') { throw "Missed first-sync recheck" }
+$script:case = "verify-bad"
+Test-GuardHealth $cfg
+if ($script:events -notcontains "sent sync-failed") { throw "First-sync delay hid missing rules" }
+
 # Exercise the real ACL validator with in-memory Windows security descriptors.
 $TrustedSids = @("S-1-5-18", "S-1-5-32-544")
 $script:dir = $true

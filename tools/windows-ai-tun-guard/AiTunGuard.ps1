@@ -391,10 +391,18 @@ function Send-HealthAlert($Cfg, $Reason, $Detail) {
     }
 }
 
-function Get-SyncHealth($State, $Result, $LastRun, $Now, $Wake) {
+function Get-SyncHealth($State, $Result, $LastRun, $Now, $Wake, $FirstStart = $null) {
     if (!$State) { return "task-missing" }
     if ($State -eq "Disabled") { return "task-disabled" }
-    if ($State -eq "Running" -or $Result -eq 267011) { return "pending" }
+    if ($State -eq "Running") { return "pending" }
+    if ($Result -eq 267011) {
+        # Never run: allow one execution window after the first scheduled start.
+        $first = [datetime]::MinValue
+        if ([datetime]::TryParse([string]$FirstStart, [ref]$first) -and $first -gt $Now.AddMinutes(-15)) {
+            return "pending"
+        }
+        return "sync-overdue"
+    }
     if ($Result -ne 0) { return "sync-failed" }
     if ($LastRun -ge $Now.AddHours(-2)) { return "healthy" }
     if ($Wake -and $Wake -gt $LastRun -and $Wake -le $Now -and $Wake -gt $Now.AddMinutes(-10)) {
@@ -432,13 +440,18 @@ function Test-GuardHealth($Cfg) {
         Write-GuardLog "watch-restart"
     }
     $sync = Get-ScheduledTask -TaskName $TaskName -TaskPath "\" -ErrorAction SilentlyContinue
-    $state = $result = $last = $wake = $null
+    $state = $result = $last = $wake = $firstStart = $null
     if ($sync) {
         $state = $sync.State
         if ($state -ne "Disabled") {
             $info = $sync | Get-ScheduledTaskInfo -ErrorAction Stop
             $result = $info.LastTaskResult
             $last = $info.LastRunTime
+            if ($result -eq 267011) {
+                $firstStart = $sync.Triggers | Where-Object {
+                    $_.Enabled -and $_.CimClass.CimClassName -eq "MSFT_TaskTimeTrigger"
+                } | Select-Object -First 1 -ExpandProperty StartBoundary
+            }
         }
     }
     $now = Get-Date
@@ -447,7 +460,7 @@ function Test-GuardHealth($Cfg) {
             Id=1; StartTime=$now.AddMinutes(-10)} -MaxEvents 1 -ErrorAction SilentlyContinue
         if ($event) { $wake = $event.TimeCreated }
     }
-    $health = Get-SyncHealth $state $result $last $now $wake
+    $health = Get-SyncHealth $state $result $last $now $wake $firstStart
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)
     if (@($profiles | Where-Object { $_.Enabled -ne "True" }).Count) {
         Send-HealthAlert $Cfg "firewall-unavailable" "sync=$health"
