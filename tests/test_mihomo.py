@@ -65,7 +65,7 @@ class RealCoreTests(unittest.TestCase):
             fixtures = [{"proxies": [HOST]}, {"proxies": [HOST, BLOCKED]}, {"proxies": [HOST, dict(HOST, port=10)]},
                         {"proxies": [BLOCKED]}, {"proxies": [], "rules": ["MATCH,DIRECT"]},
                         {"proxy-providers": {"local": {"type": "inline", "payload": [BLOCKED]}}}]
-            for out in generate(fixtures):
+            for out in generate(fixtures) + generate([fixtures[0]], verge=True):
                 out["geo-auto-update"] = False
                 out["geox-url"] = {key: "http://127.0.0.1:9/" + key for key in out["geox-url"]}
                 # -t validates the full TUN block without activating it.

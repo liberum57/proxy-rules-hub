@@ -1,10 +1,10 @@
 // Clash Verge Rev / FlClash · 日常分流
-// rules-version: 019ca0456871 | source-version: 445d2ef3
-// active-marker: DOMAIN,ver-019ca045.src-445d2ef3.rules.invalid,REJECT
+// rules-version: ba2018346207 | source-version: 445d2ef3
+// active-marker: DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT
 // 由 scripts/build.py 生成。保持 Rule 模式并开启 TUN。全局模式会跳过分流规则。
-const RULES_VERSION = "019ca0456871";
+const RULES_VERSION = "ba2018346207";
 const SOURCE_VERSION = "445d2ef3";
-const ACTIVE_MARKER = "ver-019ca045.src-445d2ef3.rules.invalid";
+const ACTIVE_MARKER = "ver-ba201834.src-445d2ef3.rules.invalid";
 const INFO_NODE_PATTERN =
   "剩余流量|流量剩余|已用流量|重置流量|流量重置|套餐流量|剩余|到期|过期|套餐|官网|网址|重置剩余|更新订阅|请更新|订阅|公告|通知|维护|群组|频道|客服|邀请|返利|失联|expire|traffic\\s*reset|reset\\s*in";
 const INFO_NODE_REGEX = new RegExp(INFO_NODE_PATTERN, "i");
@@ -443,7 +443,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-019ca045.src-445d2ef3.rules.invalid,REJECT",
+    "DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamserver.net,REJECT",
     "DOMAIN-SUFFIX,steamusercontent.com,REJECT",
@@ -472,7 +472,7 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     config.rules = [
     "DST-PORT,853,REJECT",
     "DST-PORT,53,REJECT",
-    "DOMAIN,ver-019ca045.src-445d2ef3.rules.invalid,REJECT",
+    "DOMAIN,ver-ba201834.src-445d2ef3.rules.invalid,REJECT",
     "DOMAIN-SUFFIX,ms,PROXY",
     "DOMAIN-SUFFIX,ms,REJECT",
     "DOMAIN-SUFFIX,steamserver.net,PROXY",
@@ -559,6 +559,15 @@ function personalConfig(nodes, isVerge, tunEnabled) {
     "MATCH,PROXY",
     "MATCH,REJECT"
   ];
+    if (isVerge) {
+      // Windows only. Keep DNS guards, explicit blocks, custom proxies and LAN handling.
+      const ai = "PROCESS-PATH-REGEX,(?i)^[a-z]:\\\\(?:.*\\\\)?(?:chatgpt|codex|claude|gemini|antigravity|(?:WindowsApps\\\\(?:OpenAI\\.(?:Codex(?:PrimaryRuntime\\.[^\\\\]+)?|ChatGPT[^\\\\]*)|Claude)_[^\\\\]+|AppData\\\\Local\\\\(?:OpenAI\\\\Codex\\\\(?:bin|runtimes)|AnthropicClaude|Google\\\\Gemini|Programs\\\\Antigravity|antigravity-updater|Claude-Data\\\\claude_[^\\\\]+\\\\claude-code|Packages\\\\Claude_[^\\\\]+\\\\LocalCache\\\\Roaming)|AppData\\\\Roaming\\\\Claude\\\\claude-code|\\.codex\\\\(?:\\.sandbox-bin|plugins\\\\(?:\\.plugin-appserver|cache\\\\openai-bundled)|\\.tmp\\\\bundled-marketplaces\\\\openai-bundled))\\\\.*)\\.exe$";
+      const remote = "(" + ai + "),(NOT,((GEOSITE,private))),(NOT,((GEOIP,private,no-resolve)))";
+      const match = "AND,(" + remote + ")";
+      config.rules.splice(23, 0,
+        "AND,((NETWORK,UDP),(DST-PORT,443)," + remote + "),REJECT",
+        match + ",PROXY", match + ",REJECT");
+    }
   }
   if (isVerge && typeof console !== "undefined" && typeof console.log === "function") {
     console.log(

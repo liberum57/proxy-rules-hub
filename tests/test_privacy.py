@@ -129,7 +129,28 @@ class ScriptPrivacyTests(unittest.TestCase):
                 self.assertEqual([k for k in normalized if k.startswith("geosite:")],
                                  [k for k in baseline if k.startswith("geosite:")])
                 app["dns"]["nameserver-policy"] = normalized
+                self.assertFalse(any("PROCESS-" in r for r in generic["rules"]))
+                if case["proxies"]:
+                    first = next(i for i, r in enumerate(generic["rules"]) if r.endswith(",DIRECT"))
+                    quic, proxy, reject = app["rules"][first:first+3]
+                    self.assertIn("(NETWORK,UDP),(DST-PORT,443)", quic)
+                    self.assertTrue(quic.endswith(",REJECT"))
+                    self.assertIn("PROCESS-PATH-REGEX," + build.WINDOWS_AI_PATH, proxy)
+                    self.assertTrue(proxy.endswith(",PROXY"))
+                    self.assertEqual(reject, proxy.removesuffix(",PROXY") + ",REJECT")
+                    del app["rules"][first:first+3]
                 self.assertEqual(app, generic)
+
+    def test_windows_ai_paths_exclude_shared_tools(self):
+        for path in (r"C:\Apps\Claude.exe", r"D:\Apps\ChatGPT.exe", r"C:\Tools\codex.exe",
+                     r"C:\Program Files\WindowsApps\OpenAI.CodexPrimaryRuntime.v1_2\python.exe",
+                     r"C:\Program Files\WindowsApps\Claude_123\app\helper.exe",
+                     r"C:\Users\test\.codex\.sandbox-bin\helper.exe",
+                     r"C:\Users\test\AppData\Local\Google\Gemini\app-1\helper.exe",
+                     r"C:\Users\test\AppData\Local\Programs\Antigravity\bin\node.exe"):
+            self.assertRegex(path, build.WINDOWS_AI_PATH)
+        for name in ("chrome", "msedge", "python", "git", "node", "pwsh", "not-claude"):
+            self.assertNotRegex("C:\\Tools\\" + name + ".exe", build.WINDOWS_AI_PATH)
 
     def test_verge_windows_managed_fields_survive_without_changing_effective_config(self):
         # Verge 2.6 compares the pre-script snapshot with the result before restoring it.

@@ -60,7 +60,8 @@ function Read-CoreJson([string]$Route) {
 
 function Format-Rule([string]$Rule) {
     $normalized = $Rule -replace 'IP-CIDR6?', 'IPCIDR' -replace 'DOMAIN-SUFFIX', 'DomainSuffix'
-    $normalized = $normalized -replace 'DST-PORT', 'DstPort' -replace ',no-resolve$','' -replace ' && | \|\| ', ','
+    $normalized = $normalized -replace 'DST-PORT', 'DstPort' -replace ',no-resolve(?=\)|$)','' -replace ' && | \|\| ', ','
+    $normalized = $normalized -replace 'PROCESS-PATH-REGEX','ProcessPathRegex' -replace '\(NOT,\(\(', '(NOT,(!('
     return $normalized.ToLowerInvariant()
 }
 

@@ -90,6 +90,16 @@ AI_SUFFIXES = (
     "antigravity.googleapis.com", "cloudcode-pa.googleapis.com", "githubcopilot.com",
     "chatgpt.livekit.cloud", "copilot.microsoft.com", "notebooklm.google.com",
 )
+# Windows desktop entry points and Guard-owned runtimes. Never match shared tools by basename.
+WINDOWS_AI_PATH = (
+    r"(?i)^[a-z]:\\(?:.*\\)?(?:chatgpt|codex|claude|gemini|antigravity|(?:"
+    r"WindowsApps\\(?:OpenAI\.(?:Codex(?:PrimaryRuntime\.[^\\]+)?|ChatGPT[^\\]*)|Claude)_[^\\]+|"
+    r"AppData\\Local\\(?:OpenAI\\Codex\\(?:bin|runtimes)|AnthropicClaude|Google\\Gemini|"
+    r"Programs\\Antigravity|antigravity-updater|Claude-Data\\claude_[^\\]+\\claude-code|"
+    r"Packages\\Claude_[^\\]+\\LocalCache\\Roaming)|AppData\\Roaming\\Claude\\claude-code|"
+    r"\.codex\\(?:\.sandbox-bin|plugins\\(?:\.plugin-appserver|cache\\openai-bundled)|"
+    r"\.tmp\\bundled-marketplaces\\openai-bundled))\\.*)\.exe$"
+)
 BOOTSTRAP = ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"]
 CN_DOH = [url + "#DIRECT" for url in BOOTSTRAP]
 REMOTE_DOH = ["https://1.1.1.1/dns-query#PROXY", "https://8.8.8.8/dns-query#PROXY"]
@@ -323,6 +333,7 @@ def build_clash_verge_script(cfg):
     src_ver = source_version(cfg)
     policies = dns_policies(cfg)
     rules = mihomo_rules(cfg, marker_domain=_MARKER_PLACEHOLDER)
+    first_direct = next(i for i, rule in enumerate(rules) if rule.endswith(",DIRECT"))
     fake_ip_filter = get_fake_ip_filter(cfg)
     # This branch must work even on a fresh device with no Geo databases.
     empty_rules = (
@@ -558,6 +569,15 @@ function personalConfig(nodes, isVerge, tunEnabled) {{
     config.rules = {js_block(empty_rules)};
   }} else {{
     config.rules = {js_block(rules)};
+    if (isVerge) {{
+      // Windows only. Keep DNS guards, explicit blocks, custom proxies and LAN handling.
+      const ai = {json.dumps("PROCESS-PATH-REGEX," + WINDOWS_AI_PATH)};
+      const remote = "(" + ai + "),(NOT,((GEOSITE,private))),(NOT,((GEOIP,private,no-resolve)))";
+      const match = "AND,(" + remote + ")";
+      config.rules.splice({first_direct}, 0,
+        "AND,((NETWORK,UDP),(DST-PORT,443)," + remote + "),REJECT",
+        match + ",PROXY", match + ",REJECT");
+    }}
   }}
   if (isVerge && typeof console !== "undefined" && typeof console.log === "function") {{
     console.log(
